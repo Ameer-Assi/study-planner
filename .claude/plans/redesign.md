@@ -8,7 +8,7 @@ plan, goals, parts and homework already saved.
 - [x] 3. Today: parts first, week-progress bar, one "Behind" bar with "Move all to today", classes after (2 + "N more"), no week-goals list
 - [x] 4. Plan: progress bar, dismissable drag tip, "+ Add goal" sheet, slim empty days, "Earlier this week" fold
 - [x] 5. Week grid: compact collapsible "no time" strip with filled course chips, late/done marks, hours trimmed to the week
-- [ ] 6. Homework tab: 4th nav tab, cards (strip, due in N days, n/m bar, weeks), sorted, folded "Handed in", add-homework sheet; Plan keeps only placing
+- [x] 6. Homework tab: 4th nav tab, cards (strip, due in N days, n/m bar, weeks), sorted, folded "Handed in", add-homework sheet; Plan keeps only placing
 - [ ] 7. Check with Playwright (390×844, light + dark, touch), fix, bump CACHE and version to 3.0.0, push
 
 ## Decisions

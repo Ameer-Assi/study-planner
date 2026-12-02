@@ -487,7 +487,7 @@ function saveTask() {
     id: uid(), title, course: f.course === 'auto' ? guessCourse(title) : f.course, due: f.noDue ? '' : f.due,
     questions: Math.max(0, Math.min(MAX_QUESTIONS, +f.questions || 0)), created: clock().today,
   };
-  ui.taskForm = null;
+  ui.taskForm = null; ui.sheet = null;
   document.activeElement?.blur();
   commitPlan((p) => { (p.tasks ||= []).push(task); });
   toast(`${fullTitle(task)}: ${hasDue(task) ? dueLabel(task.due, clock().today) : 'no due date'}. Add it to a week when you start.`);
@@ -613,7 +613,7 @@ function leftoversHTML() {
     }).join('')}</ul></section>`;
 }
 
-// ---------- Deadlines ----------
+// ---------- Homework ----------
 // Homework lives outside the weeks until it's handed in. Each week it's worked on, it's
 // added to that week as a goal and put on days like any other.
 const tticks = () => store.state.ticks[TASKS] || {};
@@ -633,38 +633,67 @@ function progHTML(t) {
 }
 const warnsHTML = (warns) => (warns.length ? `<span class="warns">${warns.map((w) => `<span class="warn-text small">${ICON_WARN}${esc(w.text)}</span>`).join('')}</span>` : '');
 
-// One homework in a list. With `week`, a button adds it to that week if it isn't there yet.
-function taskRowHTML(t, week) {
+// "due in 3 days", "due tomorrow", "due today", "2 days late", "no due date".
+function dueIn(t) {
+  if (!hasDue(t)) return 'no due date';
+  const n = daysBetween(clock().today, t.due);
+  if (n < 0) return n === -1 ? '1 day late' : `${-n} days late`;
+  if (n === 0) return 'due today';
+  if (n === 1) return 'due tomorrow';
+  return n <= 20 ? `due in ${n} days` : `due ${fmtShortDate(t.due)}`;
+}
+function dueInTag(t) {
+  if (!hasDue(t)) return '<span class="tag">no due date</span>';
+  const n = daysBetween(clock().today, t.due);
+  return `<span class="tag due${n < 0 ? ' late' : n <= 2 ? ' warn' : ''}">${esc(dueIn(t))}</span>`;
+}
+
+// The weeks a homework is in, with the days it's on: "This week · Su Th".
+function hwWeeksHTML(t) {
   const s = store.state;
-  const done = taskDone(tticks(), t);
+  const gs = taskGoals(s.plan, t).sort((a, b) => (a.week < b.week ? -1 : 1));
+  if (!gs.length) return '<span class="hw-weeks muted">Not in a week yet</span>';
+  return `<span class="hw-weeks">${gs.map((g) => {
+    const wt = s.ticks[g.week] || {};
+    const days = sortedParts(g).map((p) => `<span class="${partDone(wt, g, p) ? 'd-done' : ''}">${two(p.day)}</span>`).join(' ');
+    return `<span class="wkchip"><b>${esc(weekName(g.week))}</b>${days ? ` ${days}` : ' <span class="muted">no days</span>'}</span>`;
+  }).join('')}</span>`;
+}
+
+// One homework card: course strip, title, when it's due, questions done, the weeks it's in,
+// and what to do next (hand in, add to the week, or put it on last time's days).
+function hwCardHTML(t) {
+  const s = store.state;
+  const tt = tticks();
+  const done = taskDone(tt, t);
+  const pr = taskProgress(tt, t);
   const warns = done ? [] : taskWarnings(s.plan, s.ticks, t, clock().today);
-  const inWeek = week && s.plan.goals.some((g) => g.id === taskGoalId(t.id, week) && !g.deleted);
-  const canAdd = week && !done && !inWeek && dueBy(t) >= week;
-  return `<li class="goal task${done ? ' done' : ''}" style="${cstyle(t.course)}">
-    <button type="button" class="goal-body" data-act="open-task" data-id="${esc(t.id)}">
-      ${nameHTML(t, null, [done ? `<span class="tag ok">${doneWord(t)}</span>` : dueTag(t), progHTML(t), inWeek ? `<span class="tag">in ${esc(weekName(week).toLowerCase())}</span>` : ''])}
+  const w = planWeek();
+  const g = s.plan.goals.find((x) => x.id === taskGoalId(t.id, w) && !x.deleted);
+  let act = '';
+  if (!done) {
+    act = handInBtn(t);
+    if (!act && !g && dueBy(t) >= w) act = `${sameDaysBtn(t, w)}<button type="button" class="btn small-btn" data-act="task-week" data-id="${esc(t.id)}" data-week="${esc(w)}">Add to ${esc(weekName(w).toLowerCase())}</button>`;
+    else if (!act && g && !g.parts.length) act = sameDaysBtn(t, w, g) || `<button type="button" class="btn small-btn" data-act="open-goal" data-id="${esc(g.id)}" data-focus="days">Pick days</button>`;
+  }
+  return `<li class="hwcard${done ? ' done' : ''}" style="${cstyle(t.course)}">
+    <button type="button" class="hw-body" data-act="open-task" data-id="${esc(t.id)}">
+      ${nameHTML(t, null, [done ? `<span class="tag ok">${doneWord(t)}</span>` : dueInTag(t)])}
+      ${pr.of ? `<span class="hw-prog"><span class="prog" aria-hidden="true"><i style="width:${Math.round(pr.done / pr.of * 100)}%"></i></span><span class="num">${pr.done}/${pr.of}</span><span class="muted">questions done</span></span>` : ''}
+      ${hwWeeksHTML(t)}
       ${warnsHTML(warns)}
     </button>
-    ${handInBtn(t) || (canAdd ? `<button type="button" class="btn small-btn" data-act="task-week" data-id="${esc(t.id)}" data-week="${esc(week)}">Add to week</button>` : '')}
+    ${act ? `<div class="hw-act row">${act}</div>` : ''}
   </li>`;
 }
 
-// Homework not in the week yet, in the Goals tray. Drag it onto a day to add it.
-function taskTrayHTML(t, w) {
-  const warns = taskWarnings(store.state.plan, store.state.ticks, t, clock().today);
-  return `<li class="goal task out" style="${cstyle(t.course)}" data-drag="task" data-id="${esc(t.id)}">
-    ${GRIP}
-    <button type="button" class="goal-body" data-act="open-task" data-id="${esc(t.id)}">
-      ${nameHTML(t, null, [dueTag(t), progHTML(t), '<span class="tag">not in this week</span>'])}
-      ${warnsHTML(warns)}
-    </button>
-    ${handInBtn(t) || sameDaysBtn(t, w)}
-  </li>`;
-}
-
-function taskFormHTML() {
+// The sheet for new homework.
+function newTaskSheetHTML() {
   const f = ui.taskForm;
-  return `<div class="editbox" data-form="task">
+  if (!f) { ui.sheet = null; return ''; }
+  return `<div class="scrim" data-act="task-cancel"></div>
+  <section class="sheet" role="dialog" aria-modal="true" aria-label="Add homework">
+    <div class="card-head"><p class="label">New homework</p><button type="button" class="btn ghost" data-act="task-cancel">Cancel</button></div>
     <label class="field"><span>Homework</span><input type="text" id="t-title" data-act="tf" data-k="title" value="${esc(f.title)}" placeholder="Quantum HW2" enterkeyhint="done" autocomplete="off"></label>
     <div class="row">
       <label class="field"><span>Due</span>${f.noDue ? '<div class="nodue">No due date</div>' : `<input type="date" id="t-due" data-act="tf" data-k="due" value="${esc(f.due)}">`}</label>
@@ -672,34 +701,49 @@ function taskFormHTML() {
     </div>
     <label class="toggle"><input type="checkbox" id="t-nodue" data-act="tf-nodue"${f.noDue ? ' checked' : ''}> No due date</label>
     <label class="field"><span>Course</span><select id="t-course" data-act="tf" data-k="course">
-      <option value="auto"${f.course === 'auto' ? ' selected' : ''}>Course: auto</option>
+      <option value="auto"${f.course === 'auto' ? ' selected' : ''}>Guess from the name</option>
       <option value=""${f.course === '' ? ' selected' : ''}>General</option>
       ${TRACKED.map((k) => `<option value="${k}"${k === f.course ? ' selected' : ''}>${esc(COURSES[k].name)}</option>`).join('')}</select></label>
     <p class="small muted">With a question count, you tick questions off as you go and the warnings know how far along you are.</p>
     ${f.err ? `<p class="msg err">${esc(f.err)}</p>` : ''}
-    <div class="row end"><button type="button" class="btn ghost" data-act="task-cancel">Cancel</button><button type="button" class="btn primary" data-act="task-save">Add homework</button></div>
-  </div>`;
+    <div class="row end"><button type="button" class="btn primary" data-act="task-save">Add homework</button></div>
+  </section>`;
 }
 
-// The Deadlines card. On Plan (with `week`) it lists all open homework, each addable to that
-// week. On Today it only shows what's due within two weeks or needs attention.
-function deadlinesHTML(week, onToday) {
+// On Today: homework due within two weeks, or needing attention. All of it is in the Homework tab.
+function dueSoonHTML() {
+  const s = store.state;
+  const { today } = clock();
+  const open = openTasks(s.plan, tticks()).filter((t) => (hasDue(t) && daysBetween(today, t.due) <= 14) || taskWarnings(s.plan, s.ticks, t, today).length);
+  if (!open.length) return '';
+  const warned = open.filter((t) => taskWarnings(s.plan, s.ticks, t, today).length).length;
+  return `<section class="card"><div class="card-head"><h2>Homework due soon</h2><span class="small ${warned ? 'warn-text' : 'muted'}">${warned ? `${warned} need${warned === 1 ? 's' : ''} attention` : `${open.length} open`}</span></div>
+    <ul class="hwlist">${open.map(hwCardHTML).join('')}</ul>
+    <div class="row"><a class="btn ghost" href="#homework">All homework</a></div>
+  </section>`;
+}
+
+// The Homework tab: open homework by due date (none last), then the handed in, folded.
+function viewHomework() {
   const s = store.state;
   const { today } = clock();
   const tt = tticks();
-  let open = openTasks(s.plan, tt);
-  if (onToday) open = open.filter((t) => (hasDue(t) && daysBetween(today, t.due) <= 14) || taskWarnings(s.plan, s.ticks, t, today).length);
-  if (onToday && !open.length && !ui.taskForm) return '';
+  const open = openTasks(s.plan, tt);
+  const done = allTasks(s.plan).filter((t) => taskDone(tt, t)).sort((a, b) => (taskEnd(s.plan, a) < taskEnd(s.plan, b) ? 1 : -1));
   const warned = open.filter((t) => taskWarnings(s.plan, s.ticks, t, today).length).length;
-  const toAdd = week ? tasksToPlan(s.plan, tt, week).length : 0;
-  const done = allTasks(s.plan).filter((t) => taskDone(tt, t) && taskEnd(s.plan, t) >= addDays(today, -14)).sort((a, b) => (taskEnd(s.plan, a) < taskEnd(s.plan, b) ? 1 : -1));
-  const status = warned ? `${warned} need${warned === 1 ? 's' : ''} attention` : toAdd ? `${toAdd} due soon, not in this week` : open.length ? `${open.length} open` : '';
-  return `<section class="card deadlines" id="deadlines"><div class="card-head"><h2>Deadlines</h2><span class="small ${warned || toAdd ? 'warn-text' : 'muted'}">${esc(status)}</span></div>
-    ${open.length ? `<ul class="goals">${open.map((t) => taskRowHTML(t, week)).join('')}</ul>`
-      : '<p class="small muted">Add homework when it’s published, with its due date. It stays here until you hand it in, and you add it to each week you work on it.</p>'}
-    ${ui.taskForm ? taskFormHTML() : `<div class="row"><button type="button" class="btn" data-act="task-new">Add homework</button>${!onToday && done.length ? `<button type="button" class="btn ghost" data-act="done-toggle">${ui.doneOpen ? 'Hide' : 'Show'} handed in (${done.length})</button>` : ''}</div>`}
-    ${!onToday && ui.doneOpen && done.length ? `<ul class="goals">${done.map((t) => taskRowHTML(t, null)).join('')}</ul>` : ''}
-  </section>`;
+  let h = headerHTML('Homework', open.length ? `${open.length} open${warned ? ` · ${warned} need${warned === 1 ? 's' : ''} attention` : ''}` : 'Nothing open');
+  h += '<div class="row"><button type="button" class="btn primary" data-act="task-new">+ Add homework</button></div>';
+  h += open.length ? `<ul class="hwlist cards">${open.map(hwCardHTML).join('')}</ul>`
+    : '<section class="card"><p class="small muted">Add homework when it’s published, with its due date. It stays here until you hand it in. Add it to each week you work on it, then put it on days in Plan.</p></section>';
+  if (done.length) {
+    const fold = ui.doneOpen;
+    h += `<section class="card fold${fold ? ' open' : ''}"><div class="bar-row">
+      <button type="button" class="bar-hit" data-act="done-toggle" aria-expanded="${fold}" aria-label="Handed in, ${done.length}. ${fold ? 'Hide' : 'Show'}"></button>
+      <span class="bar-t"><span><b>Handed in</b> <span class="muted num">${done.length}</span></span></span>
+      <span class="chev">${ICON_DOWN}</span></div></section>`;
+    if (fold) h += `<ul class="hwlist cards">${done.map(hwCardHTML).join('')}</ul>`;
+  }
+  return h;
 }
 
 // Q1, Q2… buttons. Shown in the homework sheet and in the sheet of each week's goal for it.
@@ -805,7 +849,7 @@ function viewToday() {
       <div class="row"><button type="button" class="btn" data-act="plan-open" data-which="this">Put ${loose.length === 1 ? 'it' : 'them'} on a day</button></div></section>`;
   }
 
-  h += deadlinesHTML(null, true);
+  h += dueSoonHTML();
   return h;
 }
 
@@ -899,30 +943,17 @@ function viewPlan() {
   if (which === 'this') h += leftoversHTML();
   else h += copyWeekHTML(w);
 
-  // Homework first: every open one due this week or later, ready to drag onto a day. Dragging
-  // one that isn't in this week yet adds it. Then the other goals.
+  // The week's goals, homework first, ready to drag onto days. The homework list itself lives
+  // in the Homework tab; a line points there when some due by then isn't in this week.
   const tt = tticks();
-  const hwGoals = goals.filter((g) => g.taskId);
-  const plain = goals.filter((g) => !g.taskId);
-  const hwOpen = openTasks(s.plan, tt).filter((t) => dueBy(t) >= w || hwGoals.some((g) => g.taskId === t.id));
-  const hwRows = [
-    ...hwOpen.map((t) => { const g = hwGoals.find((x) => x.taskId === t.id); return g ? goalHTML(g, w, { drag: true }) : taskTrayHTML(t, w); }),
-    ...hwGoals.filter((g) => !hwOpen.some((t) => t.id === g.taskId)).map((g) => goalHTML(g, w, { drag: true })),
-  ];
-  const handedIn = allTasks(s.plan).filter((t) => taskDone(tt, t) && taskEnd(s.plan, t) >= addDays(today, -14)).sort((a, b) => (taskEnd(s.plan, a) < taskEnd(s.plan, b) ? 1 : -1));
-  const outside = hwOpen.filter((t) => !hwGoals.some((g) => g.taskId === t.id)).length;
-  const headStatus = [loose ? `${loose} without a day` : goals.length ? 'all on a day' : '', outside ? `${outside} homework not in the week` : ''].filter(Boolean).join(' · ');
+  const ordered = [...goals.filter((g) => g.taskId), ...goals.filter((g) => !g.taskId)];
+  const outside = openTasks(s.plan, tt).filter((t) => dueBy(t) >= w && !goals.some((g) => g.taskId === t.id)).length;
+  const headStatus = loose ? `${loose} without a day` : goals.length ? 'all on a day' : '';
   const tray = `<section class="card tray" data-drop="tray">
-    <div class="card-head"><h2>Goals</h2><span class="small ${loose || outside ? 'warn-text' : 'muted'}">${esc(headStatus)}</span></div>
-    <div class="row between sect"><p class="label">Homework</p><div class="row tight">
-      ${handedIn.length ? `<button type="button" class="btn ghost" data-act="done-toggle">${ui.doneOpen ? 'Hide' : 'Done'} (${handedIn.length})</button>` : ''}
-      ${ui.taskForm ? '' : '<button type="button" class="btn ghost" data-act="task-new">Add homework</button>'}</div></div>
-    ${hwRows.length ? `<ul class="goals">${hwRows.join('')}</ul>` : '<p class="small muted">No open homework. Add it when it’s published, with its due date.</p>'}
-    ${ui.taskForm ? taskFormHTML() : ''}
-    ${ui.doneOpen && handedIn.length ? `<ul class="goals">${handedIn.map((t) => taskRowHTML(t, null)).join('')}</ul>` : ''}
-    <p class="label sect">Other goals</p>
-    ${plain.length ? `<ul class="goals">${plain.map((g) => goalHTML(g, w, { drag: true })).join('')}</ul>` : ''}
-    ${goals.length || hwRows.length ? tipHTML(grid) : '<p class="small muted">Write what you want done this week, like “Probability HW”. Then put each goal on one or more days.</p>'}
+    <div class="card-head"><h2>Goals</h2><span class="small ${loose ? 'warn-text' : 'muted'}">${esc(headStatus)}</span></div>
+    ${ordered.length ? `<ul class="goals">${ordered.map((g) => goalHTML(g, w, { drag: true })).join('')}</ul>` : ''}
+    ${outside ? `<a class="hwlink" href="#homework"><span>${plural(outside, 'homework')} not in ${which === 'this' ? 'this' : 'next'} week</span><span class="hwlink-go">Homework ›</span></a>` : ''}
+    ${goals.length ? tipHTML(grid) : '<p class="small muted">Write what you want done this week, like “Probability HW”. Then put each goal on one or more days.</p>'}
     ${usual.length ? `<div class="row"><button type="button" class="btn" data-act="usual">Put ${usual.length === 1 ? 'the repeating goal' : `${usual.length} repeating goals`} on ${usual.length === 1 ? 'its' : 'their'} usual days</button></div>` : ''}
     <div class="row"><button type="button" class="btn" data-act="goal-new">+ Add goal</button></div>
     ${grid ? '<div class="row end"><button type="button" class="btn ghost" data-act="goals-toggle">Hide goals</button></div>' : ''}
@@ -1028,12 +1059,11 @@ function dayEvents(week, d) {
   return ev;
 }
 
-// The hours to draw: 8:30 to 20:00, stretched to fit anything outside that.
+// A day's hours: 8:00 to 20:00, stretched to fit anything outside that, to the hour.
 function spanOf(lists) {
   let a = DAY_START, b = DAY_END;
   for (const ev of lists) for (const e of ev) { a = Math.min(a, e.a); b = Math.max(b, e.b); }
-  a = Math.max(DAY_START % 60, DAY_START - Math.ceil((DAY_START - a) / 60) * 60);
-  return [Math.min(a, DAY_START), Math.min(1440, Math.ceil(b / SNAP) * SNAP)];
+  return [Math.floor(a / 60) * 60, Math.min(1440, Math.ceil(b / 60) * 60)];
 }
 
 const gutterHTML = (t0, t1, pm) => {
@@ -1165,6 +1195,7 @@ function weekSpan(lists) {
 function sheetHTML() {
   if (!ui.sheet) return '';
   if (ui.sheet.newGoal) return newGoalSheetHTML();
+  if (ui.sheet.newTask) return newTaskSheetHTML();
   const s = store.state;
   if (ui.sheet.taskId) {
     const t = findTask(s.plan, ui.sheet.taskId);
@@ -1466,7 +1497,7 @@ function render() {
     $app.innerHTML = headerHTML('Study planner', '') + `<section class="card"><p>${navigator.onLine ? 'Loading your plan…' : 'Connect to the internet once to load your plan. After that it works offline.'}</p>${ui.msgs.sync ? `<p class="msg err">${esc(ui.msgs.sync)}</p>` : ''}</section>`;
     return;
   }
-  const views = { today: viewToday, plan: viewPlan, settings: viewSettings, setup: viewSetup };
+  const views = { today: viewToday, plan: viewPlan, homework: viewHomework, settings: viewSettings, setup: viewSetup };
   const sheetScroll = document.querySelector('.sheet')?.scrollTop || 0;
   $app.innerHTML = (views[view] || viewToday)() + (view === 'setup' ? '' : sheetHTML());
   document.body.classList.toggle('has-sheet', !!ui.sheet && view !== 'setup');
@@ -1735,8 +1766,8 @@ document.addEventListener('click', async (e) => {
       break;
     case 'open-task': ui.sheet = { taskId: el.dataset.id }; ui.confirm = null; render(); break;
 
-    case 'task-new': ui.taskForm = { title: '', due: addDays(clock().today, 14), questions: 0, course: 'auto', err: null }; render(); document.getElementById('t-title')?.focus(); break;
-    case 'task-cancel': ui.taskForm = null; render(); break;
+    case 'task-new': ui.taskForm = { title: '', due: addDays(clock().today, 14), questions: 0, course: 'auto', err: null }; ui.sheet = { newTask: true }; ui.confirm = null; render(); document.getElementById('t-title')?.focus(); break;
+    case 'task-cancel': ui.taskForm = null; ui.sheet = null; render(); break;
     case 'task-save': saveTask(); break;
     case 'done-toggle': ui.doneOpen = !ui.doneOpen; render(); break;
     case 'task-week': {
@@ -1813,7 +1844,7 @@ document.addEventListener('click', async (e) => {
       toast('Homework deleted');
       break;
     }
-    case 'sheet-close': ui.sheet = null; ui.confirm = null; render(); break;
+    case 'sheet-close': ui.sheet = null; ui.confirm = null; ui.taskForm = null; render(); break;
 
     case 'edit-classes': ui.schedDay = el.dataset.day != null ? +el.dataset.day : dow; ui.classForm = null; ui.scrollTarget = 'sched'; location.hash = '#options'; break;
     case 'sched-day': ui.schedDay = +el.dataset.day; ui.classForm = null; ui.confirm = null; render(); break;
@@ -1909,7 +1940,7 @@ document.addEventListener('click', async (e) => {
         if (repeatOf(p, g)) stopRepeat(p, g.repeatId, g.week);
         p.goals = p.goals.filter((x) => x.id !== id);
       });
-      toast(g.taskId ? 'Taken off this week. It’s still in Deadlines.' : 'Goal deleted');
+      toast(g.taskId ? 'Taken off this week. It’s still in Homework.' : 'Goal deleted');
       break;
     }
     case 'goal-carry': {
@@ -2116,13 +2147,13 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.isComposing && e.target.id === 'g-title') { e.preventDefault(); addGoal(); }
   else if (e.key === 'Enter' && !e.isComposing && e.target.id === 't-title') { e.preventDefault(); e.target.blur(); }
   else if (e.key === 'Enter' && e.target.matches?.('.sheet input[type=text]')) e.target.blur();
-  else if (e.key === 'Escape' && ui.sheet) { document.activeElement?.blur(); ui.sheet = null; ui.confirm = null; render(); }
+  else if (e.key === 'Escape' && ui.sheet) { document.activeElement?.blur(); ui.sheet = null; ui.confirm = null; ui.taskForm = null; render(); }
 });
 
 function route() {
   const v = location.hash.replace('#', '').replace('options', 'settings');
-  ui.view = ['today', 'plan', 'settings', 'setup'].includes(v) ? v : 'today';
-  ui.confirm = null; ui.sheet = null; ui.planDay = null; ui.goalsOpen = false;
+  ui.view = ['today', 'plan', 'homework', 'settings', 'setup'].includes(v) ? v : 'today';
+  ui.confirm = null; ui.sheet = null; ui.planDay = null; ui.goalsOpen = false; ui.taskForm = null;
   if (ui.view !== 'settings') ui.classForm = null;
   if (ui.view === 'settings' && !DEMO) refreshPushState().then(render);
   render();

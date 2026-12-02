@@ -10,7 +10,7 @@
   --bg: #f6f6f8; --surface: #ffffff; --sunk: #eeeef3; --fg: #1d1d26; --muted: #61616f; --line: #dcdce4; --done: #8b8b98;
   --sig: #8f3b2b; --ds: #6a3fa3; --prob: #66650f; --ssd: #2b6e3a; --org: #1f5fae; --qp: #a12e6e; --flex: #8a6a1c; --any: #8b8b98;
   --warn: #a35a00; --warn-bg: #fff2df; --bad: #b42318; --bad-bg: #fde8e6; --good: #2f7a3e;
-  --on: #ffffff; --on-c: #ffffff; --hairline: #eeeef3;
+  --on: #ffffff; --on-c: #ffffff; --on-warn: #ffffff; --hairline: #eeeef3;
   --sans: "Instrument Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
   --nav-h: 58px;
@@ -21,7 +21,7 @@
     --bg: #16161c; --surface: #1f1f28; --sunk: #191920; --fg: #ececf2; --muted: #a3a3b2; --line: #34343f; --done: #7c7c8a;
     --sig: #d98f78; --ds: #b598ec; --prob: #c9c14a; --ssd: #6fc480; --org: #6eaaf0; --qp: #ec86bd; --flex: #b38b2e; --any: #7c7c8a;
     --warn: #f0a646; --warn-bg: #3a2a12; --bad: #f37c70; --bad-bg: #3d1d1a; --good: #6cc07f;
-    --on-c: #101014; --hairline: #2a2a34;
+    --on-c: #101014; --on-warn: #1a1206; --hairline: #2a2a34;
     color-scheme: dark;
   }
 }
@@ -115,8 +115,8 @@ p { margin: 0; }
 .t { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 15px; font-weight: 500; color: var(--fg); }
 .t > span:not(.sw) { min-width: 0; overflow-wrap: anywhere; }
 .ico.rep { width: 14px; height: 14px; color: var(--muted); }
-.tag { font-size: 11px; border: 1px dashed var(--muted); color: var(--muted); border-radius: 4px; padding: 0 5px; white-space: nowrap; }
-.tag.late { border: 0; background: var(--warn); color: var(--on); }
+.tag { font-size: 12px; line-height: 18px; border: 1px solid var(--line); color: var(--muted); border-radius: 5px; padding: 0 6px; white-space: nowrap; }
+.tag.late { border: 1px solid var(--warn); background: var(--warn); color: var(--on-warn); font-weight: 500; }
 .tag.warn { border: 1px solid var(--warn); color: var(--warn); font-weight: 500; }
 .tag.ok { border: 1px solid var(--good); color: var(--good); }
 .tag.time { border-style: solid; border-color: var(--line); font-family: var(--mono); font-variant-numeric: tabular-nums; }
@@ -208,7 +208,7 @@ body.drag-part .dock-off { display: grid; }
 .dock-day.drop-on span { color: var(--bg); }
 
 /* Timetable: classes and timed goals by the hour. Used for one day and, narrower, for the week. */
-.card.loose { border: 1.5px dashed var(--muted); background: none; }
+.card.loose { background: var(--sunk); }
 .chips { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .chip { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
 .chip-body { flex: 1; min-width: 0; min-height: 42px; display: flex; align-items: center; gap: 8px; background: none; border: 0; padding: 6px 0 6px 14px; text-align: left; cursor: pointer; }
@@ -369,7 +369,7 @@ ol.steps-list { margin: 0; padding-left: 20px; display: flex; flex-direction: co
   background: color-mix(in srgb, var(--surface) 92%, transparent);
   -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
   border-top: 1px solid var(--line);
-  display: grid; grid-template-columns: repeat(3, 1fr);
+  display: grid; grid-template-columns: repeat(4, 1fr);
   padding-bottom: env(safe-area-inset-bottom, 0px);
   padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px);
 }
@@ -388,6 +388,32 @@ ol.steps-list { margin: 0; padding-left: 20px; display: flex; flex-direction: co
 .toast-btn { flex: none; margin-left: auto; background: var(--bg); color: var(--fg); border: 0; border-radius: 8px; padding: 6px 12px; min-height: 40px; font: inherit; font-weight: 600; }
 body.has-sheet .toast { bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 12px); }
 
+/* Homework */
+.hwlist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.hwlist > .hwcard { border-top: 1px solid var(--line); }
+.hwlist > .hwcard:first-child { border-top: 0; }
+.hwlist.cards { gap: 10px; }
+.hwlist.cards > .hwcard { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 4px 14px 10px; }
+.hwcard { display: flex; flex-direction: column; gap: 4px; padding-bottom: 8px; }
+.hw-body { position: relative; display: flex; flex-direction: column; gap: 6px; width: 100%; background: none; border: 0; text-align: left; padding: 10px 0 2px 14px; cursor: pointer; border-radius: 8px; color: inherit; }
+.hw-body::before { content: ""; position: absolute; left: 0; top: 12px; bottom: 4px; width: 4px; border-radius: 2px; background: var(--c, var(--any)); }
+.hw-body:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+.hwcard.done .hw-body::before { opacity: .4; }
+.hwcard.done .nm-t { color: var(--done); }
+.hwcard .warns { padding-left: 0; }
+.hw-prog { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.hw-prog .prog { width: 90px; }
+.hw-prog .num { font-weight: 600; }
+.hw-weeks { display: flex; flex-wrap: wrap; gap: 6px; font-size: 13px; }
+.wkchip { display: inline-flex; gap: 4px; align-items: baseline; padding: 2px 8px; border-radius: 999px; background: var(--sunk); color: var(--muted); white-space: nowrap; }
+.wkchip b { font-weight: 600; color: var(--fg); }
+.wkchip .d-done { text-decoration: line-through; }
+.hw-act { padding-left: 14px; gap: 6px; }
+.hwlink { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; padding: 8px 12px; border-radius: 10px; background: var(--warn-bg); color: var(--fg); text-decoration: none; font-size: 14px; }
+.hwlink-go { font-weight: 600; white-space: nowrap; }
+.hwlink:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+a.btn { text-decoration: none; }
+
 /* Deadlines */
 .prog { display: inline-block; width: 56px; height: 6px; border-radius: 3px; background: var(--sunk); overflow: hidden; }
 .prog i { display: block; height: 100%; background: var(--fg); border-radius: 3px; }
@@ -399,7 +425,7 @@ body.has-sheet .toast { bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 
 .task.done .t > span:not(.sw) { color: var(--done); text-decoration: line-through; text-decoration-color: var(--done); }
 .tag.due.warn { background: var(--warn-bg); }
 .qgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(48px, 1fr)); gap: 6px; }
-.qgrid .seg { padding: 8px 0; font-size: 13px; text-align: center; font-family: var(--mono); }
+.qgrid .seg { padding: 8px 0; font-size: 14px; font-weight: 500; text-align: center; font-variant-numeric: tabular-nums; }
 .hwbox { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
 .goal-sub.nopad { padding-left: 0; }
 
