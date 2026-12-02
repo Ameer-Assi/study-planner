@@ -492,6 +492,29 @@ function dotsHTML(g, wt) {
   }).join('')}</button>`;
 }
 
+// ---------- Names ----------
+// A goal's course and what it's about are shown apart: a course-colored strip, then the
+// content ("HW 4", or that day's note such as "Q1–3"), then a muted line with the course and
+// details. When the note takes the first line, the second names the goal in full, so it still
+// says which homework it is.
+const cap = (t) => (t ? t[0].toUpperCase() + t.slice(1) : t);
+function nameOf(g, p) {
+  const c = COURSES[g.course];
+  const note = p ? partNote(p) : '';
+  if (note) return { main: note, lead: fullTitle(g) };
+  return { main: c ? cap(bareTitle(g)) : g.title, lead: c ? c.name : '' };
+}
+const SEP = '<span class="sep" aria-hidden="true">·</span>';
+// `extra`: more for the second line, as HTML. `icon` goes after the first line.
+function nameHTML(g, p, extra = [], icon = '') {
+  const n = nameOf(g, p);
+  const sub = [n.lead ? `<span>${esc(n.lead)}</span>` : '', ...extra].filter(Boolean);
+  return `<span class="nm"><span class="nm-t"><span>${esc(n.main)}</span>${icon}</span>${sub.length ? `<span class="nm-s">${sub.map((x, i) => (i && !/^<span class="(tag|prog)/.test(x) ? SEP : '') + x).join('')}</span>` : ''}</span>`;
+}
+const cstyle = (k) => `--c:${COURSES[k] ? `var(--${k})` : 'var(--any)'}`;
+const timeHTML = (p) => (hasTime(p) ? `<span class="mono">${fmtSpan(p.start, p.start + partMins(p))}</span>` : '');
+const fracHTML = (x) => (x.of > 1 ? `<span class="num">${x.n}/${x.of}</span>` : '');
+
 // One goal on one day: a tick box, the goal, and that day's note.
 function partHTML(x, week, opts = {}) {
   const { goal: g, part: p } = x;
@@ -499,15 +522,12 @@ function partHTML(x, week, opts = {}) {
   const done = partDone(wt, g, p);
   const task = findTask(store.state.plan, g.taskId);
   const soon = task && hasDue(task) && !taskDone(tticks(), task) && daysBetween(clock().today, task.due) <= 6;
-  const qs = task && p.qs?.length ? `<span class="tag qs">${esc(qsLabel(p.qs))}</span>` : '';
-  const tags = `${qs}${soon ? dueTag(task) : ''}${hasTime(p) ? `<span class="tag time">${fmtSpan(p.start, p.start + partMins(p))}</span>` : ''}${x.of > 1 ? `<span class="frac">${x.n}/${x.of}</span>` : ''}${opts.late && !done ? `<span class="tag late">${opts.from != null ? esc(short(opts.from)) : 'late'}</span>` : ''}`;
-  return `<li class="part${done ? ' done' : ''}"${opts.drag ? ` data-drag="part" data-id="${esc(p.id)}"` : ''}>
+  const extra = [fracHTML(x), timeHTML(p), opts.late && !done ? `<span class="tag late">${opts.from != null ? esc(short(opts.from)) : 'late'}</span>` : '', soon ? dueTag(task) : ''];
+  return `<li class="part${done ? ' done' : ''}" style="${cstyle(g.course)}"${opts.drag ? ` data-drag="part" data-id="${esc(p.id)}"` : ''}>
     ${opts.drag ? GRIP : ''}
-    <input type="checkbox" class="check" id="chk-${esc(p.id)}" data-act="tick" data-week="${esc(week)}" data-item="${esc(p.id)}" data-goal="${esc(g.id)}"${done ? ' checked' : ''} aria-label="${esc(fullTitle(g))}${p.note ? ', ' + esc(p.note) : ''}">
+    <input type="checkbox" class="check" id="chk-${esc(p.id)}" data-act="tick" data-week="${esc(week)}" data-item="${esc(p.id)}" data-goal="${esc(g.id)}"${done ? ' checked' : ''} aria-label="${esc(fullTitle(g))}${partNote(p) ? ', ' + esc(partNote(p)) : ''}">
     <button type="button" class="part-body" data-act="open-goal" data-id="${esc(g.id)}" data-part="${esc(p.id)}">
-      <span class="t">${sw(g.course)}<span>${esc(fullTitle(g))}</span></span>
-      ${p.note ? `<span class="note">${esc(p.note)}</span>` : ''}
-      ${tags ? `<span class="meta">${tags}</span>` : ''}
+      ${nameHTML(g, p, extra)}
     </button>
     ${opts.move && !done ? `<button type="button" class="btn small-btn" data-act="part-today" data-id="${esc(p.id)}">To today</button>` : ''}
   </li>`;
@@ -519,12 +539,12 @@ function goalHTML(g, week, opts = {}) {
   const done = goalDone(wt, g);
   const loose = !g.parts.length && !done;
   const task = findTask(s.plan, g.taskId);
-  return `<li class="goal${done ? ' done' : ''}${loose ? ' loose' : ''}"${opts.drag ? ` data-drag="goal" data-id="${esc(g.id)}"` : ''}>
+  const extra = [done ? '<span class="tag ok">done</span>' : loose ? '<span class="tag warn">no day yet</span>' : '', task && !taskDone(tticks(), task) ? (hasDue(task) ? dueTag(task) : '') + progHTML(task) : ''];
+  return `<li class="goal${done ? ' done' : ''}${loose ? ' loose' : ''}" style="${cstyle(g.course)}"${opts.drag ? ` data-drag="goal" data-id="${esc(g.id)}"` : ''}>
     ${opts.drag ? GRIP : ''}
     <div class="goal-main">
       <button type="button" class="goal-body" data-act="open-goal" data-id="${esc(g.id)}">
-        <span class="t">${sw(g.course)}<span>${esc(fullTitle(g))}</span>${repeatOf(s.plan, g) ? ICON_REPEAT : ''}</span>
-        <span class="goal-sub">${done ? '<span class="tag ok">done</span>' : loose ? '<span class="tag warn">no day yet</span>' : ''}${task && !taskDone(tticks(), task) ? (hasDue(task) ? dueTag(task) : '') + progHTML(task) : ''}</span>
+        ${nameHTML(g, null, extra, repeatOf(s.plan, g) ? ICON_REPEAT : '')}
       </button>
       ${dotsHTML(g, wt)}
     </div>
@@ -560,8 +580,7 @@ function leftoversHTML() {
   return `<section class="card alert"><div class="card-head"><h2>${ICON_FLAG}Left from last week</h2><span class="small muted">${plural(left.length, 'goal')}</span></div>
     <ul class="list">${left.map((g) => {
       const n = g.parts.filter((p) => partDone(s.ticks[prev], g, p)).length;
-      return `<li><div class="grow"><div class="t">${sw(g.course)}<span>${esc(fullTitle(g))}</span></div>
-        <div class="small muted">${g.parts.length ? `${n} of ${plural(g.parts.length, 'day')} done` : 'was never placed on a day'}</div></div>
+      return `<li class="named" style="${cstyle(g.course)}"><div class="grow">${nameHTML(g, null, [`<span>${g.parts.length ? `${n} of ${plural(g.parts.length, 'day')} done` : 'never placed on a day'}</span>`])}</div>
         <div class="row tight"><button type="button" class="btn small-btn" data-act="goal-carry" data-id="${esc(g.id)}">Move to this week</button>
         <button type="button" class="btn ghost" data-act="goal-drop" data-id="${esc(g.id)}">Drop</button></div></li>`;
     }).join('')}</ul></section>`;
@@ -594,10 +613,9 @@ function taskRowHTML(t, week) {
   const warns = done ? [] : taskWarnings(s.plan, s.ticks, t, clock().today);
   const inWeek = week && s.plan.goals.some((g) => g.id === taskGoalId(t.id, week) && !g.deleted);
   const canAdd = week && !done && !inWeek && dueBy(t) >= week;
-  return `<li class="goal task${done ? ' done' : ''}">
+  return `<li class="goal task${done ? ' done' : ''}" style="${cstyle(t.course)}">
     <button type="button" class="goal-body" data-act="open-task" data-id="${esc(t.id)}">
-      <span class="t">${sw(t.course)}<span>${esc(fullTitle(t))}</span></span>
-      <span class="goal-sub">${done ? `<span class="tag ok">${doneWord(t)}</span>` : dueTag(t)}${progHTML(t)}${inWeek ? `<span class="tag">in ${esc(weekName(week).toLowerCase())}</span>` : ''}</span>
+      ${nameHTML(t, null, [done ? `<span class="tag ok">${doneWord(t)}</span>` : dueTag(t), progHTML(t), inWeek ? `<span class="tag">in ${esc(weekName(week).toLowerCase())}</span>` : ''])}
       ${warnsHTML(warns)}
     </button>
     ${handInBtn(t) || (canAdd ? `<button type="button" class="btn small-btn" data-act="task-week" data-id="${esc(t.id)}" data-week="${esc(week)}">Add to week</button>` : '')}
@@ -607,11 +625,10 @@ function taskRowHTML(t, week) {
 // Homework not in the week yet, in the Goals tray. Drag it onto a day to add it.
 function taskTrayHTML(t, w) {
   const warns = taskWarnings(store.state.plan, store.state.ticks, t, clock().today);
-  return `<li class="goal task out" data-drag="task" data-id="${esc(t.id)}">
+  return `<li class="goal task out" style="${cstyle(t.course)}" data-drag="task" data-id="${esc(t.id)}">
     ${GRIP}
     <button type="button" class="goal-body" data-act="open-task" data-id="${esc(t.id)}">
-      <span class="t">${sw(t.course)}<span>${esc(fullTitle(t))}</span></span>
-      <span class="goal-sub">${dueTag(t)}${progHTML(t)}<span class="tag">not in this week</span></span>
+      ${nameHTML(t, null, [dueTag(t), progHTML(t), '<span class="tag">not in this week</span>'])}
       ${warnsHTML(warns)}
     </button>
     ${handInBtn(t) || sameDaysBtn(t, w)}
@@ -887,10 +904,7 @@ const codeOf = (g) => COURSES[g.course]?.short || g.title.trim().slice(0, 4);
 const CLASS_ABBR = { lecture: 'Lec', lectures: 'Lec', tutorial: 'Tut', tutorials: 'Tut', session: 'Sess', recitation: 'Rec', workshop: 'Wksp', laboratory: 'Lab', lab: 'Lab', seminar: 'Sem', exam: 'Exam', quiz: 'Quiz' };
 const abbr = (t) => t.replace(/[A-Za-z]+/g, (w) => CLASS_ABBR[w.toLowerCase()] || w);
 function gridLabel(g, p, isClass) {
-  const qs = p?.qs?.length && findTask(store.state.plan, g.taskId) ? qsLabel(p.qs) : '';
-  let name = bareTitle(g);
-  if (isClass) name = abbr(name);
-  name = [name, qs].filter(Boolean).join(' · ');
+  const name = isClass ? abbr(bareTitle(g)) : nameOf(g, p).main;
   return `${COURSES[g.course] ? `<span class="ev-code">${esc(codeOf(g))}</span>` : ''}<span class="ev-name">${esc(name)}</span>`;
 }
 const cvar = (k) => (COURSES[k] ? `var(--${k})` : 'var(--any)');
@@ -961,11 +975,12 @@ function colHTML(week, d, ev, t0, t1, pm, mini) {
         <button type="button" class="ev-body" data-act="open-goal" data-id="${esc(g.id)}" data-part="${esc(p.id)}" aria-label="${said}">${e.done ? ICON_TICK : ''}${gridLabel(g, p)}${e.late ? '<span class="ev-late">late</span>' : ''}</button></div>`;
       continue;
     }
-    const sub = [e.x.of > 1 ? `${e.x.n}/${e.x.of}` : '', e.late ? 'late' : '', partNote(p)].filter(Boolean).join(' · ');
+    const nm = nameOf(g, p);
+    const sub = [nm.lead, e.x.of > 1 ? `${e.x.n}/${e.x.of}` : '', e.late ? 'late' : ''].filter(Boolean).join(' · ');
     h += `<div class="ev goal${state}${size}" data-drag="part" data-id="${esc(p.id)}" style="${pos};--c:${cvar(g.course)}">
       <input type="checkbox" class="check" data-act="tick" data-week="${esc(week)}" data-item="${esc(p.id)}" data-goal="${esc(g.id)}"${e.done ? ' checked' : ''} aria-label="${said}">
       <button type="button" class="ev-body" data-act="open-goal" data-id="${esc(g.id)}" data-part="${esc(p.id)}">
-        <span class="ev-t">${esc(fullTitle(g))}</span>${sub ? `<span class="ev-s">${esc(sub)}</span>` : ''}
+        <span class="ev-t">${esc(nm.main)}</span>${sub ? `<span class="ev-s">${esc(sub)}</span>` : ''}
       </button>
       <span class="ev-h">${fmtSpan(e.a, e.end)}</span>
       <span class="ev-size" data-resize="${esc(p.id)}" aria-hidden="true"></span>
@@ -1003,10 +1018,10 @@ function dayTimelineHTML(week, d, title) {
       ${loose.length ? `<ul class="chips">${loose.map((x) => {
         const { goal: g, part: p } = x;
         const isDone = partDone(wt, g, p);
-        const sub = [x.of > 1 ? `${x.n}/${x.of}` : '', !isDone && week === thisWeek && d < dow ? 'late' : '', partNote(p)].filter(Boolean).join(' · ');
-        return `<li class="chip${isDone ? ' done' : ''}" data-drag="part" data-id="${esc(p.id)}">
-          <input type="checkbox" class="check" data-act="tick" data-week="${esc(week)}" data-item="${esc(p.id)}" data-goal="${esc(g.id)}"${isDone ? ' checked' : ''} aria-label="${esc(fullTitle(g))}${p.note ? ', ' + esc(p.note) : ''}">
-          <button type="button" class="chip-body" data-act="open-goal" data-id="${esc(g.id)}" data-part="${esc(p.id)}"><span class="t">${sw(g.course)}<span>${esc(fullTitle(g))}</span></span>${sub ? `<span class="chip-s">${esc(sub)}</span>` : ''}</button>
+        const late = !isDone && week === thisWeek && d < dow;
+        return `<li class="chip${isDone ? ' done' : ''}" style="${cstyle(g.course)}" data-drag="part" data-id="${esc(p.id)}">
+          <input type="checkbox" class="check" data-act="tick" data-week="${esc(week)}" data-item="${esc(p.id)}" data-goal="${esc(g.id)}"${isDone ? ' checked' : ''} aria-label="${esc(fullTitle(g))}${partNote(p) ? ', ' + esc(partNote(p)) : ''}">
+          <button type="button" class="chip-body" data-act="open-goal" data-id="${esc(g.id)}" data-part="${esc(p.id)}">${nameHTML(g, p, [fracHTML(x), late ? '<span class="tag late">late</span>' : ''])}</button>
         </li>`;
       }).join('')}</ul>`
         : `<p class="small muted">${parts.length ? 'Everything on this day has a time. Drag one back here to take its time off.' : 'No goals on this day yet. Put one here from the Plan screen.'}</p>`}
@@ -1198,7 +1213,7 @@ function viewSettings() {
     </section>
     ${scheduleCardHTML()}
     <section class="card"><div class="card-head"><h2>Repeating goals</h2><span class="small muted">${reps.length}</span></div>
-      ${reps.length ? `<ul class="list">${reps.map((x) => `<li style="align-items:center"><div class="grow t">${sw(x.course)}<span>${esc(fullTitle(x))}</span></div>
+      ${reps.length ? `<ul class="list">${reps.map((x) => `<li class="named" style="align-items:center;${cstyle(x.course)}"><div class="grow">${nameHTML(x, null)}</div>
         ${ui.confirm === 'rep-' + x.id
           ? `<button type="button" class="btn danger" data-act="repeat-stop" data-id="${esc(x.id)}">Stop repeating</button><button type="button" class="btn ghost" data-act="cancel-confirm">Keep</button>`
           : `<button type="button" class="btn ghost" data-act="confirm" data-key="rep-${esc(x.id)}">Stop</button>`}</li>`).join('')}</ul>` : '<p class="small muted">None. Tick “Every week” when you add a goal on the Plan screen.</p>'}
