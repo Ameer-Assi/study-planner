@@ -31,6 +31,7 @@ const ui = {
   schedDay: null, classForm: null, scrollTarget: null, taskForm: null, doneOpen: false,
   // Today shows a list or a timeline; Plan shows day cards or a week grid. Remembered per device.
   todayView: LS.get('sp-today-view', 'list'), planView: LS.get('sp-plan-view', 'list'), planDay: null, goalsOpen: false,
+  looseOpen: LS.get('sp-grid-loose', true), behindOpen: false, classesOpen: false, earlierOpen: false,
   sync: DEMO ? 'demo' : 'idle', push: null, msgs: {}, pendingRender: false, lastDate: null,
 };
 const save = () => { LS.set(PRE + 'state', store.state); if (!DEMO) LS.set('sp-outbox', store.outbox); };
@@ -989,10 +990,10 @@ const PM_WEEK = 40 / 60;         // and in the week grid
 const codeOf = (g) => COURSES[g.course]?.short || g.title.trim().slice(0, 4);
 // Course code on the first line, what the goal is (and its questions) under it.
 // Class kinds are shortened so they fit a phone-width column: "lecture" -> "Lec".
-const CLASS_ABBR = { lecture: 'Lec', lectures: 'Lec', tutorial: 'Tut', tutorials: 'Tut', session: 'Sess', recitation: 'Rec', workshop: 'Wksp', laboratory: 'Lab', lab: 'Lab', seminar: 'Sem', exam: 'Exam', quiz: 'Quiz' };
+const CLASS_ABBR = { lecture: 'Lec', lectures: 'Lec', tutorial: 'Tut', tutorials: 'Tut', session: 'Sess', recitation: 'Rec', workshop: 'Wksp', laboratory: 'Lab', lab: 'Lab', seminar: 'Sem', exam: 'Exam', quiz: 'Quiz', homework: 'HW', assignment: 'HW' };
 const abbr = (t) => t.replace(/[A-Za-z]+/g, (w) => CLASS_ABBR[w.toLowerCase()] || w);
 function gridLabel(g, p, isClass) {
-  const name = isClass ? abbr(bareTitle(g)) : nameOf(g, p).main;
+  const name = abbr(isClass ? bareTitle(g) : nameOf(g, p).main);
   return `${COURSES[g.course] ? `<span class="ev-code">${esc(codeOf(g))}</span>` : ''}<span class="ev-name">${esc(name)}</span>`;
 }
 const cvar = (k) => (COURSES[k] ? `var(--${k})` : 'var(--any)');
@@ -1127,22 +1128,37 @@ function weekGridHTML(w) {
   const wt = s.ticks[w] || {};
   const { today, week: thisWeek, dow } = clock();
   const lists = s.plan.days.map((_, i) => dayEvents(w, i));
-  const [t0, t1] = spanOf(lists);
+  const [t0, t1] = weekSpan(lists);
   const head = s.plan.days.map((_, i) => {
     const date = addDays(w, i);
     return `<button type="button" class="wk-day${date === today ? ' today' : ''}" data-act="plan-day" data-day="${i}" aria-label="${DAY_NAMES[i]} ${esc(fmtShortDate(date))}${date === today ? ', today' : ''}. Open the day"><span>${two(i)}</span><b>${+date.slice(8)}</b></button>`;
   }).join('');
-  const loose = s.plan.days.map((_, i) => `<div class="wk-loose" data-drop="untime" data-day="${i}">${dayParts(s.plan, w, i).filter((x) => !hasTime(x.part)).map((x) => {
+  // Parts with no time: one compact strip per day, a short chip each ("Sig 1/3"), filled in
+  // the course color. Late ones get an amber outline, done ones a tick and faded color.
+  const untimed = s.plan.days.map((_, i) => dayParts(s.plan, w, i).filter((x) => !hasTime(x.part)));
+  const count = untimed.reduce((n, l) => n + l.length, 0);
+  const open = ui.looseOpen;
+  const loose = untimed.map((list, i) => `<div class="wk-loose" data-drop="untime" data-day="${i}">${list.map((x) => {
     const done = partDone(wt, x.goal, x.part);
     const late = !done && w === thisWeek && i < dow;
-    return `<div class="wk-chip${done ? ' done' : late ? ' late' : ''}" data-drag="part" data-id="${esc(x.part.id)}"><button type="button" data-act="open-goal" data-id="${esc(x.goal.id)}" data-part="${esc(x.part.id)}" aria-label="${esc(fullTitle(x.goal))}, ${DAY_NAMES[i]}, no time yet${done ? ', done' : late ? ', late' : ''}">${done ? ICON_TICK : ''}${gridLabel(x.goal, x.part)}</button></div>`;
+    const frac = x.of > 1 ? `<small>${x.n}/${x.of}</small>` : '';
+    return `<div class="wk-chip${done ? ' done' : late ? ' late' : ''}" style="${cstyle(x.goal.course)}" data-drag="part" data-id="${esc(x.part.id)}"><button type="button" data-act="open-goal" data-id="${esc(x.goal.id)}" data-part="${esc(x.part.id)}" aria-label="${esc(fullTitle(x.goal))}${partNote(x.part) ? `, ${esc(partNote(x.part))}` : ''}, ${DAY_NAMES[i]}${x.of > 1 ? `, part ${x.n} of ${x.of}` : ''}, no time yet${done ? ', done' : late ? ', late' : ''}">${done ? ICON_TICK : ''}<span>${esc(codeOf(x.goal))}</span>${frac}</button></div>`;
   }).join('')}</div>`).join('');
   return `<section class="card wk" aria-label="Week timetable">
       <div class="wk-row"><span></span>${head}</div>
-      <div class="wk-row">${'<span></span>'}${loose}</div>
+      ${count ? `<button type="button" class="wk-loose-head" data-act="loose-toggle" aria-expanded="${open}"><span>No time yet <span class="num muted">${count}</span></span><span class="chev${open ? ' up' : ''}">${ICON_DOWN}</span></button>` : ''}
+      ${count && open ? `<div class="wk-row wk-strip"><span></span>${loose}</div>` : ''}
       <div class="wk-row">${gutterHTML(t0, t1, PM_WEEK)}${lists.map((ev, i) => colHTML(w, i, ev, t0, t1, PM_WEEK, true)).join('')}</div>
     </section>
-    <p class="legend" aria-hidden="true"><span><i class="lg-class"></i>Class</span><span><i class="lg-goal"></i>Goal</span><span><i class="lg-done"></i>Done</span><span><i class="lg-late"></i>Late</span><span><i class="lg-loose"></i>No time yet</span></p>`;
+    <p class="legend" aria-hidden="true"><span><i class="lg-class"></i>Class</span><span><i class="lg-goal"></i>Goal</span><span><i class="lg-done"></i>Done</span><span><i class="lg-late"></i>Late</span><span><i class="lg-latechip"></i>Late, no time</span></p>`;
+}
+
+// The week grid's hours: from the earliest thing in the week to the latest, to the hour.
+function weekSpan(lists) {
+  let a = Infinity, b = -Infinity;
+  for (const ev of lists) for (const e of ev) { a = Math.min(a, e.a); b = Math.max(b, e.b); }
+  if (!Number.isFinite(a)) return [Math.floor(DAY_START / 60) * 60, DAY_END];
+  return [Math.floor(a / 60) * 60, Math.min(1440, Math.ceil(b / 60) * 60)];
 }
 
 // The goal sheet: rename, pick days (more than one splits the goal), a note per day, repeat, delete.
@@ -1702,6 +1718,7 @@ document.addEventListener('click', async (e) => {
     case 'plan-day': ui.planDay = +el.dataset.day; render(); break;
     case 'plan-day-back': ui.planDay = null; render(); break;
     case 'goals-toggle': ui.goalsOpen = !ui.goalsOpen; render(); break;
+    case 'loose-toggle': ui.looseOpen = !ui.looseOpen; LS.set('sp-grid-loose', ui.looseOpen); render(); break;
     case 'behind-toggle': ui.behindOpen = !ui.behindOpen; render(); break;
     case 'move-all-today': moveAllToday(); break;
     case 'classes-more': ui.classesOpen = !ui.classesOpen; render(); break;
