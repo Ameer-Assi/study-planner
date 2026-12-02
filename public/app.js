@@ -57,6 +57,7 @@ const ICON_FLAG = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path
 const ICON_REPEAT = '<svg class="ico rep" viewBox="0 0 24 24" role="img" aria-label="Repeats every week"><path d="M4 11V9.5A3.5 3.5 0 0 1 7.5 6H19M16 3l3 3-3 3M20 13v1.5a3.5 3.5 0 0 1-3.5 3.5H5M8 21l-3-3 3-3"/></svg>';
 const ICON_LIST = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h14"/></svg>';
 const ICON_GRID = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="M4 10h16M10 4v16"/></svg>';
+const ICON_CLOCK = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>';
 const ICON_DOWN = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
 const ICON_TICK = '<svg class="ck" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.5 5 9.5 10 3"/></svg>';
 const GRIP = '<span class="grip" aria-hidden="true"><svg viewBox="0 0 12 20"><circle cx="3" cy="4" r="1.5"/><circle cx="9" cy="4" r="1.5"/><circle cx="3" cy="10" r="1.5"/><circle cx="9" cy="10" r="1.5"/><circle cx="3" cy="16" r="1.5"/><circle cx="9" cy="16" r="1.5"/></svg></span>';
@@ -477,8 +478,9 @@ function syncHTML() {
   return `<span class="sync ${cls}" role="status"><i></i>${map[ui.sync] ?? ''}</span>`;
 }
 
-function headerHTML(title, sub) {
-  return `<header class="top"><div><h1>${esc(title)}</h1>${sub ? `<p class="sub">${esc(sub)}</p>` : ''}</div>${syncHTML()}</header>`;
+// `side`: controls shown on the right, next to the sync status.
+function headerHTML(title, sub, side = '') {
+  return `<header class="top"><div class="top-l"><h1>${esc(title)}</h1>${sub ? `<p class="sub">${esc(sub)}</p>` : ''}</div><div class="top-r">${syncHTML()}${side}</div></header>`;
 }
 
 // Seven day marks for a goal: outlined where it's placed, filled once that day is ticked.
@@ -733,11 +735,26 @@ function viewToday() {
   const { today, dow, week } = clock();
   const wt = s.ticks[week] || {};
   const goals = weekGoals(s.plan, week);
-  let h = headerHTML(DAY_NAMES[dow], fmtShortDate(today));
-  h += `<div class="switch" role="tablist" aria-label="View">
-    <button type="button" role="tab" aria-selected="${ui.todayView !== 'time'}" data-act="today-view" data-v="list">List</button>
-    <button type="button" role="tab" aria-selected="${ui.todayView === 'time'}" data-act="today-view" data-v="time">Timeline</button></div>`;
+  const timeline = ui.todayView === 'time';
+  let h = headerHTML(DAY_NAMES[dow], fmtShortDate(today), `<div class="switch icons" role="group" aria-label="View">
+    <button type="button" aria-pressed="${!timeline}" aria-label="List" data-act="today-view" data-v="list">${ICON_LIST}</button>
+    <button type="button" aria-pressed="${timeline}" aria-label="Timeline" data-act="today-view" data-v="time">${ICON_CLOCK}</button></div>`);
+  h += weekProgHTML(week, 'this week');
   if (ui.sync === 'auth') h += `<section class="card alert bad"><h2>${ICON_WARN}App key rejected</h2><p class="small">The server didn’t accept this device’s key. Check APP_KEY in Cloudflare, or sign out in Settings and enter it again.</p></section>`;
+
+  // Today's parts come first, then what's behind, then the day's classes.
+  const parts = dayParts(s.plan, week, dow);
+  const done = parts.filter((x) => partDone(wt, x.goal, x.part)).length;
+  const d = s.plan.days[dow];
+  if (timeline) h += dayTimelineHTML(week, dow, 'Today');
+  else h += `<section class="card" data-drop="day" data-day="${dow}"><div class="card-head"><h2>Today</h2><span class="num small muted">${parts.length ? `${done}/${parts.length}` : esc(d.hours)}</span></div>
+    ${parts.length ? `<ul class="parts">${parts.map((x) => partHTML(x, week, { drag: parts.length > 1 })).join('')}</ul>`
+      : `<p class="small muted">${goals.length ? 'Nothing is placed on today.' : 'No goals for this week yet.'}</p>
+         <div class="row"><button type="button" class="btn" data-act="plan-open" data-which="this">${goals.length ? 'Open the plan' : 'Plan this week'}</button></div>`}
+  </section>`;
+
+  h += behindHTML(week, dow);
+  if (!timeline) h += classesHTML(d);
 
   if (dow === 6) {
     const next = addDays(week, 7);
@@ -756,12 +773,6 @@ function viewToday() {
 
   h += leftoversHTML();
 
-  const late = lateParts(s.plan, wt, week, dow);
-  if (late.length) {
-    h += `<section class="card alert"><div class="card-head"><h2>${ICON_WARN}Behind</h2><span class="small muted">${late.length} from earlier days</span></div>
-      <ul class="parts">${late.map((x) => partHTML(x, week, { late: true, from: x.part.day, move: true })).join('')}</ul></section>`;
-  }
-
   const loose = unplacedGoals(s.plan, wt, week);
   if (loose.length) {
     h += `<section class="card alert"><div class="card-head"><h2>${ICON_WARN}Not on any day</h2><span class="small muted">${plural(loose.length, 'goal')}</span></div>
@@ -769,28 +780,76 @@ function viewToday() {
       <div class="row"><button type="button" class="btn" data-act="plan-open" data-which="this">Put ${loose.length === 1 ? 'it' : 'them'} on a day</button></div></section>`;
   }
 
-  const urgent = openTasks(s.plan, tticks()).some((t) => taskWarnings(s.plan, s.ticks, t, today).length);
-  const deadlines = deadlinesHTML(null, true);
-  if (urgent) h += deadlines;
-
-  const parts = dayParts(s.plan, week, dow);
-  const done = parts.filter((x) => partDone(wt, x.goal, x.part)).length;
-  const d = s.plan.days[dow];
-  if (ui.todayView === 'time') h += dayTimelineHTML(week, dow, 'Today');
-  else h += `<section class="card" data-drop="day" data-day="${dow}"><div class="card-head"><h2>Today</h2><span class="num small muted">${parts.length ? `${done}/${parts.length}` : esc(d.hours)}</span></div>
-    ${parts.length ? `<ul class="parts">${parts.map((x) => partHTML(x, week, { drag: parts.length > 1 })).join('')}</ul>`
-      : `<p class="small muted">${goals.length ? 'Nothing is placed on today.' : 'No goals for this week yet.'}</p>
-         <div class="row"><button type="button" class="btn" data-act="plan-open" data-which="this">${goals.length ? 'Open the plan' : 'Plan this week'}</button></div>`}
-    ${d.classes.length ? `<div class="row between"><p class="label">Classes</p><button type="button" class="btn ghost" data-act="edit-classes">Edit</button></div><ul class="classes">${d.classes.map((c) => `<li><span class="ct">${esc(classSpan(c))}</span>${sw(c.course)}<span>${esc(c.label)}</span></li>`).join('')}</ul>` : ''}
-  </section>`;
-  if (!urgent) h += deadlines;
-
-  if (goals.length) {
-    const fin = goals.filter((g) => goalDone(wt, g)).length;
-    h += `<section class="card"><div class="card-head"><h2>This week’s goals</h2><span class="num small muted">${fin}/${goals.length}</span></div>
-      <ul class="goals">${goals.map((g) => goalHTML(g, week)).join('')}</ul></section>`;
-  }
+  h += deadlinesHTML(null, true);
   return h;
+}
+
+// A thin bar under the header: "5 of 14 parts done this week".
+function weekProgHTML(w, label) {
+  const s = store.state;
+  const wt = s.ticks[w] || {};
+  let n = 0, done = 0;
+  for (const g of weekGoals(s.plan, w)) for (const p of g.parts) { n++; if (partDone(wt, g, p)) done++; }
+  if (!n) return '';
+  const text = `${done} of ${plural(n, 'part')} done ${label}`;
+  return `<div class="wkprog"><div class="wkprog-bar" role="progressbar" aria-valuemin="0" aria-valuemax="${n}" aria-valuenow="${done}" aria-label="${esc(text)}"><i style="width:${(done / n * 100).toFixed(1)}%"></i></div><span class="num">${esc(text)}</span></div>`;
+}
+
+// Unticked parts from earlier days, folded into one bar. "Move all to today" moves every one.
+function behindHTML(week, dow) {
+  const late = lateParts(store.state.plan, store.state.ticks[week] || {}, week, dow);
+  if (!late.length) return '';
+  const open = ui.behindOpen;
+  return `<section class="card alert behind${open ? ' open' : ''}">
+    <div class="bar-row">
+      <button type="button" class="bar-hit" data-act="behind-toggle" aria-expanded="${open}" aria-label="${late.length} behind from earlier days. ${open ? 'Hide' : 'Show'} them"></button>
+      <span class="bar-t" aria-hidden="true">${ICON_WARN}<span><b>${late.length} behind</b> from earlier days</span></span>
+      <button type="button" class="btn small-btn" data-act="move-all-today">Move all to today</button>
+      <span class="chev" aria-hidden="true">${ICON_DOWN}</span>
+    </div>
+    ${open ? `<ul class="parts">${late.map((x) => partHTML(x, week, { late: true, from: x.part.day, move: true })).join('')}</ul>` : ''}
+  </section>`;
+}
+
+// Today's classes: the first two, then "+ N more".
+function classesHTML(d) {
+  if (!d.classes.length) return '';
+  const all = ui.classesOpen || d.classes.length <= 2;
+  const shown = all ? d.classes : d.classes.slice(0, 2);
+  return `<section class="card classes-card"><div class="card-head"><h2>Classes</h2><button type="button" class="btn ghost" data-act="edit-classes">Edit</button></div>
+    <ul class="classes">${shown.map((c) => `<li style="${cstyle(c.course)}"><span class="ct">${esc(classSpan(c))}</span>${sw(c.course)}<span>${esc(c.label)}</span></li>`).join('')}</ul>
+    ${d.classes.length > 2 ? `<button type="button" class="btn ghost more" data-act="classes-more" aria-expanded="${all}">${all ? 'Show fewer' : `+ ${d.classes.length - 2} more`}</button>` : ''}
+  </section>`;
+}
+
+// Every part behind from earlier days goes on today, in one change. A goal already on today
+// gets its parts joined into today's (like dragging it there), and a ticked day that gains
+// work isn't done any more.
+function moveAllToday() {
+  const s = store.state;
+  const { week, dow } = clock();
+  const wt = s.ticks[week] || {};
+  const late = lateParts(s.plan, wt, week, dow);
+  if (!late.length) return;
+  const untick = new Set();
+  const now = Date.now();
+  commitPlan((p) => {
+    late.forEach((x, i) => {
+      const f = findPart(p, x.part.id);
+      if (!f) return;
+      const { g, p: part } = f;
+      const there = g.parts.find((q) => q.day === dow && q.id !== part.id);
+      if (!there) { part.day = dow; part.at = now + i; return; }
+      if (part.note && part.note !== there.note) there.note = there.note ? `${there.note} · ${part.note}`.slice(0, 120) : part.note;
+      const qs = [...new Set([...(there.qs || []), ...(part.qs || [])])].sort((a, b) => a - b);
+      if (qs.length) there.qs = qs;
+      g.parts = g.parts.filter((q) => q.id !== part.id);
+      if (wt[there.id]?.done) untick.add(there.id);
+    });
+  });
+  if (untick.size) commit(...[...untick].map((id) => tickOp(week, id, false)));
+  ui.behindOpen = false;
+  toast(`${plural(late.length, 'part')} moved to today`);
 }
 
 function viewPlan() {
@@ -1613,6 +1672,9 @@ document.addEventListener('click', async (e) => {
     case 'plan-day': ui.planDay = +el.dataset.day; render(); break;
     case 'plan-day-back': ui.planDay = null; render(); break;
     case 'goals-toggle': ui.goalsOpen = !ui.goalsOpen; render(); break;
+    case 'behind-toggle': ui.behindOpen = !ui.behindOpen; render(); break;
+    case 'move-all-today': moveAllToday(); break;
+    case 'classes-more': ui.classesOpen = !ui.classesOpen; render(); break;
     case 'part-untime': { const f = findPart(s.plan, el.dataset.id); if (f) setPartTime(f.p.id, f.p.day, null); break; }
     case 'plan-open':
       ui.which = el.dataset.which;
