@@ -7,7 +7,7 @@ import {
   MAX_QUESTIONS, daysBetween, qsLabel, partNote, fullTitle, bareTitle, hasDue, dueBy, taskEnd, diffPlan, applyPatch,
 } from './shared.js';
 
-const VERSION = '2.9.0';
+const VERSION = '3.0.0';
 // Preview mode: runs without a server and keeps everything on this device.
 const DEMO = !!globalThis.PLANNER_DEMO;
 const PRE = DEMO ? 'spd-' : 'sp-';
@@ -549,7 +549,7 @@ function partHTML(x, week, opts = {}) {
   const done = partDone(wt, g, p);
   const task = findTask(store.state.plan, g.taskId);
   const soon = task && hasDue(task) && !taskDone(tticks(), task) && daysBetween(clock().today, task.due) <= 6;
-  const extra = [fracHTML(x), timeHTML(p), opts.late && !done ? `<span class="tag late">${opts.from != null ? esc(short(opts.from)) : 'late'}</span>` : '', soon ? dueTag(task) : ''];
+  const extra = [fracHTML(x), timeHTML(p), opts.late && !done ? `<span class="tag late">${opts.from != null ? esc(short(opts.from)) : 'late'}</span>` : '', soon ? dueInTag(task) : ''];
   return `<li class="part${done ? ' done' : ''}" style="${cstyle(g.course)}"${opts.drag ? ` data-drag="part" data-id="${esc(p.id)}"` : ''}>
     ${opts.drag ? GRIP : ''}
     <input type="checkbox" class="check" id="chk-${esc(p.id)}" data-act="tick" data-week="${esc(week)}" data-item="${esc(p.id)}" data-goal="${esc(g.id)}"${done ? ' checked' : ''} aria-label="${esc(fullTitle(g))}${partNote(p) ? ', ' + esc(partNote(p)) : ''}">
@@ -566,7 +566,7 @@ function goalHTML(g, week, opts = {}) {
   const done = goalDone(wt, g);
   const loose = !g.parts.length && !done;
   const task = findTask(s.plan, g.taskId);
-  const extra = [done ? '<span class="tag ok">done</span>' : loose ? '<span class="tag warn">no day yet</span>' : '', task && !taskDone(tticks(), task) ? (hasDue(task) ? dueTag(task) : '') + progHTML(task) : ''];
+  const extra = [done ? '<span class="tag ok">done</span>' : loose ? '<span class="tag warn">no day yet</span>' : '', task && !taskDone(tticks(), task) ? (hasDue(task) ? dueInTag(task) : '') + progHTML(task) : ''];
   return `<li class="goal${done ? ' done' : ''}${loose ? ' loose' : ''}" style="${cstyle(g.course)}"${opts.drag ? ` data-drag="goal" data-id="${esc(g.id)}"` : ''}>
     ${opts.drag ? GRIP : ''}
     <div class="goal-main">
