@@ -1,5 +1,6 @@
 // Offline support and notifications.
-const CACHE = 'planner-v25';
+// Bump CACHE to ship a new version of the app: phones only pick up changed files then.
+const CACHE = 'planner-v26';
 const SHELL = [
   '/', '/app.js', '/shared.js', '/styles.css', '/manifest.webmanifest',
   '/icons/icon-192.png', '/icons/icon-512.png', '/icons/apple-touch-icon.png',
@@ -8,8 +9,10 @@ const SHELL = [
   '/fonts/jetbrains-mono-latin-500-normal.woff2',
 ];
 
+// A new version downloads every app file into its own cache, all at once, past the browser's
+// HTTP cache. Until that's done the old version keeps serving its own complete set.
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -18,19 +21,21 @@ self.addEventListener('activate', (e) => {
     .then(() => self.clients.claim()));
 });
 
-// App files: serve from cache instantly, refresh the cache in the background.
-// API calls always go to the network; the app handles being offline itself.
+// App files come from this version's cache only, so the page and its scripts always match.
+// (Refreshing them one by one in the background could pair a new page with an old app.js:
+// after the 3.0 update that left the Homework tab doing nothing.) A file missing from the
+// cache is fetched and kept. API calls always go to the network; the app handles being
+// offline itself.
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
   const key = e.request.mode === 'navigate' ? '/' : url.pathname;
   e.respondWith(caches.open(CACHE).then(async (cache) => {
     const cached = await cache.match(key, { ignoreSearch: true });
-    const fresh = fetch(e.request).then((res) => {
-      if (res.ok && !res.redirected) cache.put(key, res.clone());
-      return res;
-    }).catch(() => cached);
-    return cached || fresh;
+    if (cached) return cached;
+    const res = await fetch(e.request);
+    if (res.ok && !res.redirected && SHELL.includes(key)) cache.put(key, res.clone());
+    return res;
   }));
 });
 

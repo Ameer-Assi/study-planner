@@ -42,4 +42,4 @@ printf 'APP_KEY=dev\nVAPID_PUBLIC=...\nVAPID_PRIVATE=...\n' > .dev.vars
 npm run dev
 ```
 
-After changing files in `public/`, bump `CACHE` in `public/sw.js` so phones pick up the new version.
+After changing files in `public/`, bump `CACHE` in `public/sw.js`: phones only pick up a new version when it changes, and then download all of its files together, so the page and its scripts always match.
