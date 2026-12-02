@@ -165,7 +165,15 @@ p { margin: 0; }
 
 /* Days on the Plan screen */
 .day.today { border-color: var(--fg); }
-.day .empty { margin: 0; border: 1.5px dashed var(--line); border-radius: 10px; padding: 10px; text-align: center; color: var(--muted); font-size: 13px; }
+.day-date { font-weight: 400; color: var(--muted); font-size: 14px; }
+.day.free { padding: 10px 16px; min-height: 44px; justify-content: center; }
+.day.free p { font-size: 15px; }
+.day.free b { font-weight: 600; }
+.card.fold { padding-top: 10px; padding-bottom: 10px; }
+.fold .tag.late { flex: none; }
+.tip { display: flex; align-items: center; gap: 8px; background: var(--sunk); border-radius: 10px; padding: 6px 6px 6px 12px; }
+.tip p { flex: 1; color: var(--muted); }
+.tip .btn { flex: none; }
 .classes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
 .classes li { display: flex; gap: 8px; align-items: center; }
 .classes .ct { font: 400 12px var(--mono); color: var(--muted); min-width: 84px; flex: none; }

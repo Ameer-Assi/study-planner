@@ -384,14 +384,38 @@ function addGoal() {
   const week = planWeek();
   const course = ui.addCourse === 'auto' ? guessCourse(title) : ui.addCourse;
   const repeat = ui.addRepeat;
-  ui.addTitle = ''; ui.addRepeat = false;
+  ui.addTitle = ''; ui.addRepeat = false; ui.addCourse = 'auto';
   input.value = ''; input.blur();
+  ui.sheet = null;
   commitPlan((p) => {
     if (repeat) p.repeats.push({ id: uid(), title, course, since: week, usual: [] });
     else p.goals.push({ id: uid(), title, course, week, parts: [] });
   });
-  toast(repeat ? 'Added. It comes back every week.' : 'Goal added');
-  document.getElementById('g-title')?.focus({ preventScroll: true });
+  toast(repeat ? 'Added. It comes back every week.' : 'Goal added. Drag it to a day.');
+}
+
+// The sheet for a new goal: title, course and "Every week".
+function newGoalSheetHTML() {
+  const w = planWeek();
+  return `<div class="scrim" data-act="sheet-close"></div>
+  <section class="sheet" role="dialog" aria-modal="true" aria-label="Add a goal">
+    <div class="card-head"><p class="label">New goal · ${esc(weekName(w))}</p><button type="button" class="btn ghost" data-act="sheet-close">Cancel</button></div>
+    <label class="field"><span>Goal</span><input type="text" id="g-title" data-act="add-title" value="${esc(ui.addTitle)}" placeholder="Probability HW" enterkeyhint="done" autocomplete="off"></label>
+    <label class="field"><span>Course</span><select id="g-course" data-act="add-course">
+      <option value="auto"${ui.addCourse === 'auto' ? ' selected' : ''}>Guess from the name</option>
+      <option value=""${ui.addCourse === '' ? ' selected' : ''}>General</option>
+      ${TRACKED.map((k) => `<option value="${k}"${k === ui.addCourse ? ' selected' : ''}>${esc(COURSES[k].name)}</option>`).join('')}
+    </select></label>
+    <label class="toggle"><input type="checkbox" id="g-rec" data-act="add-repeat"${ui.addRepeat ? ' checked' : ''}> Every week</label>
+    <div class="row end"><button type="button" class="btn primary" data-act="goal-add">Add goal</button></div>
+  </section>`;
+}
+
+// The drag help, until it's dismissed on this device.
+function tipHTML(grid) {
+  if (LS.get(PRE + 'tip-drag', false)) return '';
+  return `<div class="tip" role="note"><p class="small">${grid ? 'Hold a goal and drag it onto an hour in the grid, or onto a day in the strip at the bottom.' : 'Hold a goal or homework and drag it to a day. Drag it again to split it over more days, then tap it to give each day its questions.'}</p>
+    <button type="button" class="btn ghost" data-act="tip-hide" aria-label="Got it, hide this tip">Got it</button></div>`;
 }
 
 // Homework with a due date is "handed in"; homework with none is just "finished".
@@ -864,6 +888,7 @@ function viewPlan() {
 
   const grid = ui.planView === 'grid';
   let h = headerHTML('Plan', weekRange(w));
+  h += weekProgHTML(w, which === 'this' ? 'this week' : 'next week');
   h += `<div class="row viewrow"><div class="switch" role="tablist" aria-label="Week">
     <button type="button" role="tab" aria-selected="${which === 'this'}" data-act="which" data-which="this">This week</button>
     <button type="button" role="tab" aria-selected="${which === 'next'}" data-act="which" data-which="next">Next week</button></div>
@@ -896,21 +921,9 @@ function viewPlan() {
     ${ui.doneOpen && handedIn.length ? `<ul class="goals">${handedIn.map((t) => taskRowHTML(t, null)).join('')}</ul>` : ''}
     <p class="label sect">Other goals</p>
     ${plain.length ? `<ul class="goals">${plain.map((g) => goalHTML(g, w, { drag: true })).join('')}</ul>` : ''}
-    ${goals.length || hwRows.length ? `<p class="small muted">${grid ? 'Hold a goal or homework and drag it onto an hour in the grid, or onto a day in the strip at the bottom.' : 'Hold a goal or homework and drag it to a day. Drag it again to split it over more days, then tap it to give each day its questions. A day button like “Sun + Thu” puts homework on the same days as the last one from that course.'}</p>`
-      : '<p class="small muted">Write what you want done this week, like “Probability HW”. Then put each goal on one or more days.</p>'}
+    ${goals.length || hwRows.length ? tipHTML(grid) : '<p class="small muted">Write what you want done this week, like “Probability HW”. Then put each goal on one or more days.</p>'}
     ${usual.length ? `<div class="row"><button type="button" class="btn" data-act="usual">Put ${usual.length === 1 ? 'the repeating goal' : `${usual.length} repeating goals`} on ${usual.length === 1 ? 'its' : 'their'} usual days</button></div>` : ''}
-    <div class="addgoal">
-      <input type="text" id="g-title" data-act="add-title" value="${esc(ui.addTitle)}" placeholder="Add a goal" enterkeyhint="done" autocomplete="off" aria-label="New goal">
-      <div class="row">
-        <select id="g-course" data-act="add-course" aria-label="Course">
-          <option value="auto"${ui.addCourse === 'auto' ? ' selected' : ''}>Course: auto</option>
-          <option value=""${ui.addCourse === '' ? ' selected' : ''}>General</option>
-          ${TRACKED.map((k) => `<option value="${k}"${k === ui.addCourse ? ' selected' : ''}>${esc(COURSES[k].name)}</option>`).join('')}
-        </select>
-        <label class="toggle"><input type="checkbox" id="g-rec" data-act="add-repeat"${ui.addRepeat ? ' checked' : ''}> Every week</label>
-        <button type="button" class="btn primary" data-act="goal-add">Add</button>
-      </div>
-    </div>
+    <div class="row"><button type="button" class="btn" data-act="goal-new">+ Add goal</button></div>
     ${grid ? '<div class="row end"><button type="button" class="btn ghost" data-act="goals-toggle">Hide goals</button></div>' : ''}
   </section>`;
 
@@ -929,16 +942,32 @@ function viewPlan() {
     } else h += weekGridHTML(w);
   } else {
     h += tray;
-    h += s.plan.days.map((d, i) => {
+    const dayCard = (d, i) => {
       const date = addDays(w, i);
       const parts = dayParts(s.plan, w, i);
       const isToday = date === today;
       const past = which === 'this' && i < dow;
+      const name = `${DAY_NAMES[i]} <span class="day-date">${esc(fmtShortDate(date))}</span>${isToday ? ' <span class="tag now">today</span>' : ''}`;
+      // A free day is one slim line. It still takes drops.
+      if (!parts.length) return `<section class="card day free${isToday ? ' today' : ''}" data-drop="day" data-day="${i}" aria-label="${DAY_NAMES[i]}, free"><p><b>${name}</b> <span class="muted">· free</span></p></section>`;
       return `<section class="card day${isToday ? ' today' : ''}" data-drop="day" data-day="${i}" aria-label="${DAY_NAMES[i]}">
-        <div class="card-head"><h2>${DAY_NAMES[i]} <span class="small muted">${esc(fmtShortDate(date))}</span>${isToday ? ' <span class="tag now">today</span>' : ''}</h2><span class="small muted">${esc(d.hours)}</span></div>
-        ${parts.length ? `<ul class="parts">${parts.map((x) => partHTML(x, w, { drag: true, late: past })).join('')}</ul>` : '<p class="empty">Nothing here yet</p>'}
+        <div class="card-head"><h2>${name}</h2><span class="small muted">${esc(d.hours)}</span></div>
+        <ul class="parts">${parts.map((x) => partHTML(x, w, { drag: true, late: past })).join('')}</ul>
       </section>`;
-    }).join('');
+    };
+    // On this week, the days before today fold into one row.
+    const fold = which === 'this' ? dow : 0;
+    if (fold) {
+      const late = lateParts(s.plan, wt, w, dow).length;
+      const open = ui.earlierOpen;
+      h += `<section class="card fold${open ? ' open' : ''}"><div class="bar-row">
+        <button type="button" class="bar-hit" data-act="earlier-toggle" aria-expanded="${open}" aria-label="Earlier this week, ${fold > 1 ? `${DAY_NAMES[0]} to ${DAY_NAMES[fold - 1]}` : DAY_NAMES[0]}${late ? `, ${late} late` : ''}. ${open ? 'Hide' : 'Show'}"></button>
+        <span class="bar-t"><span><b>Earlier this week</b> <span class="muted">(${fold > 1 ? `${short(0)}–${short(fold - 1)}` : short(0)})</span></span></span>
+        ${late ? `<span class="tag late">${late} late</span>` : ''}
+        <span class="chev">${ICON_DOWN}</span></div></section>`;
+      if (open) h += s.plan.days.slice(0, fold).map(dayCard).join('');
+    }
+    h += s.plan.days.map((d, i) => (i < fold ? '' : dayCard(d, i))).join('');
   }
 
   // Shown only while dragging: a strip of days pinned to the bottom, so any day is one move away.
@@ -1119,6 +1148,7 @@ function weekGridHTML(w) {
 // The goal sheet: rename, pick days (more than one splits the goal), a note per day, repeat, delete.
 function sheetHTML() {
   if (!ui.sheet) return '';
+  if (ui.sheet.newGoal) return newGoalSheetHTML();
   const s = store.state;
   if (ui.sheet.taskId) {
     const t = findTask(s.plan, ui.sheet.taskId);
@@ -1802,6 +1832,9 @@ document.addEventListener('click', async (e) => {
     }
 
     case 'goal-add': addGoal(); break;
+    case 'goal-new': ui.sheet = { newGoal: true }; ui.confirm = null; render(); document.getElementById('g-title')?.focus(); break;
+    case 'tip-hide': LS.set(PRE + 'tip-drag', true); render(); break;
+    case 'earlier-toggle': ui.earlierOpen = !ui.earlierOpen; render(); break;
     case 'copy-week-go': {
       const to = planWeek(), from = addDays(to, -7);
       let filled = [];

@@ -6,7 +6,7 @@ plan, goals, parts and homework already saved.
 - [x] 1. Look: course colors (red-brown, purple, olive, green, blue, magenta; ≥4.5:1 with `--on-c`), tap targets ≥40px, two-letter day labels, dates in the normal font, "1/3" instead of "part 1 of 3"
 - [x] 2. Goal names: course strip + content name ("HW 4", or the part's note) + muted second line (course · 1/3 · time), everywhere
 - [x] 3. Today: parts first, week-progress bar, one "Behind" bar with "Move all to today", classes after (2 + "N more"), no week-goals list
-- [ ] 4. Plan: progress bar, dismissable drag tip, "+ Add goal" sheet, slim empty days, "Earlier this week" fold
+- [x] 4. Plan: progress bar, dismissable drag tip, "+ Add goal" sheet, slim empty days, "Earlier this week" fold
 - [ ] 5. Week grid: compact collapsible "no time" strip with filled course chips, late/done marks, hours trimmed to the week
 - [ ] 6. Homework tab: 4th nav tab, cards (strip, due in N days, n/m bar, weeks), sorted, folded "Handed in", add-homework sheet; Plan keeps only placing
 - [ ] 7. Check with Playwright (390×844, light + dark, touch), fix, bump CACHE and version to 3.0.0, push
