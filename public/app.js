@@ -45,6 +45,8 @@ const uid = () => 'u' + Date.now().toString(36) + Math.random().toString(36).sli
 const clock = () => { const L = nowLocal(); return { today: L.date, dow: L.dow, week: weekOf(L.date), hm: L.hm }; };
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const short = (d) => DAY_NAMES[d].slice(0, 3);
+// Day labels on buttons and in grids: "Su Mo Tu We Th Fr Sa".
+const two = (d) => DAY_NAMES[d].slice(0, 2);
 const lenLabel = (m) => (m < 60 ? `${m} min` : m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} h`);
 const lenOptions = (cur, list) => [...new Set([...list, cur])].sort((a, b) => a - b).map((m) => `<option value="${m}"${m === cur ? ' selected' : ''}>${lenLabel(m)}</option>`).join('');
 const PART_LENS = [15, 30, 45, 60, 75, 90, 105, 120, 150, 180, 240];
@@ -479,14 +481,15 @@ function headerHTML(title, sub) {
   return `<header class="top"><div><h1>${esc(title)}</h1>${sub ? `<p class="sub">${esc(sub)}</p>` : ''}</div>${syncHTML()}</header>`;
 }
 
-// Seven small day marks for a goal: outlined where it's placed, filled once that day is ticked.
+// Seven day marks for a goal: outlined where it's placed, filled once that day is ticked.
+// The whole row is one button that opens the goal's day picker.
 function dotsHTML(g, wt) {
   const on = new Map(g.parts.map((p) => [p.day, p]));
   const days = sortedParts(g).map((p) => DAY_NAMES[p.day]);
-  return `<span class="dots" style="--c:var(--${COURSES[g.course] ? esc(g.course) : 'fg'})" role="img" aria-label="${days.length ? `On ${esc(andList(days))}` : 'Not on any day'}">${DAY_NAMES.map((n, d) => {
+  return `<button type="button" class="dots" data-act="open-goal" data-id="${esc(g.id)}" data-focus="days" style="--c:var(--${COURSES[g.course] ? esc(g.course) : 'fg'})" aria-label="${days.length ? `On ${esc(andList(days))}` : 'Not on any day'}. Pick days">${DAY_NAMES.map((n, d) => {
     const p = on.get(d);
-    return `<i class="${p ? (partDone(wt, g, p) ? 'done' : 'on') : ''}">${n[0]}</i>`;
-  }).join('')}</span>`;
+    return `<i class="${p ? (partDone(wt, g, p) ? 'done' : 'on') : ''}" aria-hidden="true">${two(d)}</i>`;
+  }).join('')}</button>`;
 }
 
 // One goal on one day: a tick box, the goal, and that day's note.
@@ -497,7 +500,7 @@ function partHTML(x, week, opts = {}) {
   const task = findTask(store.state.plan, g.taskId);
   const soon = task && hasDue(task) && !taskDone(tticks(), task) && daysBetween(clock().today, task.due) <= 6;
   const qs = task && p.qs?.length ? `<span class="tag qs">${esc(qsLabel(p.qs))}</span>` : '';
-  const tags = `${qs}${soon ? dueTag(task) : ''}${hasTime(p) ? `<span class="tag time">${fmtSpan(p.start, p.start + partMins(p))}</span>` : ''}${x.of > 1 ? `<span class="tag">part ${x.n} of ${x.of}</span>` : ''}${opts.late && !done ? `<span class="tag late">${opts.from != null ? esc(short(opts.from)) : 'late'}</span>` : ''}`;
+  const tags = `${qs}${soon ? dueTag(task) : ''}${hasTime(p) ? `<span class="tag time">${fmtSpan(p.start, p.start + partMins(p))}</span>` : ''}${x.of > 1 ? `<span class="frac">${x.n}/${x.of}</span>` : ''}${opts.late && !done ? `<span class="tag late">${opts.from != null ? esc(short(opts.from)) : 'late'}</span>` : ''}`;
   return `<li class="part${done ? ' done' : ''}"${opts.drag ? ` data-drag="part" data-id="${esc(p.id)}"` : ''}>
     ${opts.drag ? GRIP : ''}
     <input type="checkbox" class="check" id="chk-${esc(p.id)}" data-act="tick" data-week="${esc(week)}" data-item="${esc(p.id)}" data-goal="${esc(g.id)}"${done ? ' checked' : ''} aria-label="${esc(fullTitle(g))}${p.note ? ', ' + esc(p.note) : ''}">
@@ -518,10 +521,13 @@ function goalHTML(g, week, opts = {}) {
   const task = findTask(s.plan, g.taskId);
   return `<li class="goal${done ? ' done' : ''}${loose ? ' loose' : ''}"${opts.drag ? ` data-drag="goal" data-id="${esc(g.id)}"` : ''}>
     ${opts.drag ? GRIP : ''}
-    <button type="button" class="goal-body" data-act="open-goal" data-id="${esc(g.id)}">
-      <span class="t">${sw(g.course)}<span>${esc(fullTitle(g))}</span>${repeatOf(s.plan, g) ? ICON_REPEAT : ''}</span>
-      <span class="goal-sub">${dotsHTML(g, wt)}${done ? '<span class="tag ok">done</span>' : loose ? '<span class="tag warn">no day yet</span>' : ''}${task && !taskDone(tticks(), task) ? (hasDue(task) ? dueTag(task) : '') + progHTML(task) : ''}</span>
-    </button>
+    <div class="goal-main">
+      <button type="button" class="goal-body" data-act="open-goal" data-id="${esc(g.id)}">
+        <span class="t">${sw(g.course)}<span>${esc(fullTitle(g))}</span>${repeatOf(s.plan, g) ? ICON_REPEAT : ''}</span>
+        <span class="goal-sub">${done ? '<span class="tag ok">done</span>' : loose ? '<span class="tag warn">no day yet</span>' : ''}${task && !taskDone(tticks(), task) ? (hasDue(task) ? dueTag(task) : '') + progHTML(task) : ''}</span>
+      </button>
+      ${dotsHTML(g, wt)}
+    </div>
     ${task && opts.drag ? sameDaysBtn(task, week, g) || handInBtn(task) : ''}
   </li>`;
 }
@@ -577,7 +583,7 @@ function dueTag(t) {
 function progHTML(t) {
   const pr = taskProgress(tticks(), t);
   if (!pr.of) return '';
-  return `<span class="prog" role="img" aria-label="${pr.done} of ${pr.of} questions done"><i style="width:${Math.round(pr.done / pr.of * 100)}%"></i></span><span class="mono small muted">${pr.done}/${pr.of}</span>`;
+  return `<span class="prog" role="img" aria-label="${pr.done} of ${pr.of} questions done"><i style="width:${Math.round(pr.done / pr.of * 100)}%"></i></span><span class="num small muted">${pr.done}/${pr.of}</span>`;
 }
 const warnsHTML = (warns) => (warns.length ? `<span class="warns">${warns.map((w) => `<span class="warn-text small">${ICON_WARN}${esc(w.text)}</span>`).join('')}</span>` : '');
 
@@ -754,7 +760,7 @@ function viewToday() {
   const done = parts.filter((x) => partDone(wt, x.goal, x.part)).length;
   const d = s.plan.days[dow];
   if (ui.todayView === 'time') h += dayTimelineHTML(week, dow, 'Today');
-  else h += `<section class="card" data-drop="day" data-day="${dow}"><div class="card-head"><h2>Today</h2><span class="mono small muted">${parts.length ? `${done}/${parts.length}` : esc(d.hours)}</span></div>
+  else h += `<section class="card" data-drop="day" data-day="${dow}"><div class="card-head"><h2>Today</h2><span class="num small muted">${parts.length ? `${done}/${parts.length}` : esc(d.hours)}</span></div>
     ${parts.length ? `<ul class="parts">${parts.map((x) => partHTML(x, week, { drag: parts.length > 1 })).join('')}</ul>`
       : `<p class="small muted">${goals.length ? 'Nothing is placed on today.' : 'No goals for this week yet.'}</p>
          <div class="row"><button type="button" class="btn" data-act="plan-open" data-which="this">${goals.length ? 'Open the plan' : 'Plan this week'}</button></div>`}
@@ -764,7 +770,7 @@ function viewToday() {
 
   if (goals.length) {
     const fin = goals.filter((g) => goalDone(wt, g)).length;
-    h += `<section class="card"><div class="card-head"><h2>This week’s goals</h2><span class="mono small muted">${fin}/${goals.length}</span></div>
+    h += `<section class="card"><div class="card-head"><h2>This week’s goals</h2><span class="num small muted">${fin}/${goals.length}</span></div>
       <ul class="goals">${goals.map((g) => goalHTML(g, week)).join('')}</ul></section>`;
   }
   return h;
@@ -843,7 +849,7 @@ function viewPlan() {
       h += `<div class="row between"><button type="button" class="btn" data-act="plan-day-back">‹ Week</button>
         <div class="row tight"><button type="button" class="btn" data-act="plan-day" data-day="${(d + 6) % 7}" aria-label="Previous day"${d === 0 ? ' disabled' : ''}>‹</button>
         <button type="button" class="btn" data-act="plan-day" data-day="${(d + 1) % 7}" aria-label="Next day"${d === 6 ? ' disabled' : ''}>›</button></div></div>`;
-      h += dayTimelineHTML(w, d, `${DAY_NAMES[d]} <span class="mono small muted">${esc(fmtShortDate(addDays(w, d)))}</span>${addDays(w, d) === today ? ' <span class="tag now">today</span>' : ''}`);
+      h += dayTimelineHTML(w, d, `${DAY_NAMES[d]} <span class="small muted">${esc(fmtShortDate(addDays(w, d)))}</span>${addDays(w, d) === today ? ' <span class="tag now">today</span>' : ''}`);
     } else h += weekGridHTML(w);
   } else {
     h += tray;
@@ -853,7 +859,7 @@ function viewPlan() {
       const isToday = date === today;
       const past = which === 'this' && i < dow;
       return `<section class="card day${isToday ? ' today' : ''}" data-drop="day" data-day="${i}" aria-label="${DAY_NAMES[i]}">
-        <div class="card-head"><h2>${DAY_NAMES[i]} <span class="mono small muted">${esc(fmtShortDate(date))}</span>${isToday ? ' <span class="tag now">today</span>' : ''}</h2><span class="small muted">${esc(d.hours)}</span></div>
+        <div class="card-head"><h2>${DAY_NAMES[i]} <span class="small muted">${esc(fmtShortDate(date))}</span>${isToday ? ' <span class="tag now">today</span>' : ''}</h2><span class="small muted">${esc(d.hours)}</span></div>
         ${parts.length ? `<ul class="parts">${parts.map((x) => partHTML(x, w, { drag: true, late: past })).join('')}</ul>` : '<p class="empty">Nothing here yet</p>'}
       </section>`;
     }).join('');
@@ -864,7 +870,7 @@ function viewPlan() {
     <div class="dock-off" data-drop="tray">Take it off this day</div>
     <div class="dock-days">${s.plan.days.map((d, i) => {
       const n = dayParts(s.plan, w, i).length;
-      return `<div class="dock-day${addDays(w, i) === today ? ' today' : ''}" data-drop="day" data-day="${i}"><b>${short(i)}</b><span>${n || ''}</span></div>`;
+      return `<div class="dock-day${addDays(w, i) === today ? ' today' : ''}" data-drop="day" data-day="${i}"><b>${two(i)}</b><span>${n || ''}</span></div>`;
     }).join('')}</div></div>`;
   return h;
 }
@@ -955,7 +961,7 @@ function colHTML(week, d, ev, t0, t1, pm, mini) {
         <button type="button" class="ev-body" data-act="open-goal" data-id="${esc(g.id)}" data-part="${esc(p.id)}" aria-label="${said}">${e.done ? ICON_TICK : ''}${gridLabel(g, p)}${e.late ? '<span class="ev-late">late</span>' : ''}</button></div>`;
       continue;
     }
-    const sub = [e.x.of > 1 ? `part ${e.x.n} of ${e.x.of}` : '', e.late ? 'late' : '', partNote(p)].filter(Boolean).join(' · ');
+    const sub = [e.x.of > 1 ? `${e.x.n}/${e.x.of}` : '', e.late ? 'late' : '', partNote(p)].filter(Boolean).join(' · ');
     h += `<div class="ev goal${state}${size}" data-drag="part" data-id="${esc(p.id)}" style="${pos};--c:${cvar(g.course)}">
       <input type="checkbox" class="check" data-act="tick" data-week="${esc(week)}" data-item="${esc(p.id)}" data-goal="${esc(g.id)}"${e.done ? ' checked' : ''} aria-label="${said}">
       <button type="button" class="ev-body" data-act="open-goal" data-id="${esc(g.id)}" data-part="${esc(p.id)}">
@@ -997,7 +1003,7 @@ function dayTimelineHTML(week, d, title) {
       ${loose.length ? `<ul class="chips">${loose.map((x) => {
         const { goal: g, part: p } = x;
         const isDone = partDone(wt, g, p);
-        const sub = [x.of > 1 ? `part ${x.n} of ${x.of}` : '', !isDone && week === thisWeek && d < dow ? 'late' : '', partNote(p)].filter(Boolean).join(' · ');
+        const sub = [x.of > 1 ? `${x.n}/${x.of}` : '', !isDone && week === thisWeek && d < dow ? 'late' : '', partNote(p)].filter(Boolean).join(' · ');
         return `<li class="chip${isDone ? ' done' : ''}" data-drag="part" data-id="${esc(p.id)}">
           <input type="checkbox" class="check" data-act="tick" data-week="${esc(week)}" data-item="${esc(p.id)}" data-goal="${esc(g.id)}"${isDone ? ' checked' : ''} aria-label="${esc(fullTitle(g))}${p.note ? ', ' + esc(p.note) : ''}">
           <button type="button" class="chip-body" data-act="open-goal" data-id="${esc(g.id)}" data-part="${esc(p.id)}"><span class="t">${sw(g.course)}<span>${esc(fullTitle(g))}</span></span>${sub ? `<span class="chip-s">${esc(sub)}</span>` : ''}</button>
@@ -1006,7 +1012,7 @@ function dayTimelineHTML(week, d, title) {
         : `<p class="small muted">${parts.length ? 'Everything on this day has a time. Drag one back here to take its time off.' : 'No goals on this day yet. Put one here from the Plan screen.'}</p>`}
     </section>
     <section class="card tl-card" aria-label="${DAY_NAMES[d]} by the hour">
-      <div class="card-head"><h2>${title}</h2><span class="mono small muted">${parts.length ? `${done}/${parts.length}` : ''}</span></div>
+      <div class="card-head"><h2>${title}</h2><span class="num small muted">${parts.length ? `${done}/${parts.length}` : ''}</span></div>
       <div class="tl">${gutterHTML(t0, t1, PM_DAY)}${colHTML(week, d, ev, t0, t1, PM_DAY, false)}</div>
       <div class="row between"><span class="small muted">${esc(day.hours)}</span><button type="button" class="btn ghost" data-act="edit-classes" data-day="${d}">Edit classes</button></div>
     </section>`;
@@ -1021,7 +1027,7 @@ function weekGridHTML(w) {
   const [t0, t1] = spanOf(lists);
   const head = s.plan.days.map((_, i) => {
     const date = addDays(w, i);
-    return `<button type="button" class="wk-day${date === today ? ' today' : ''}" data-act="plan-day" data-day="${i}" aria-label="${DAY_NAMES[i]} ${esc(fmtShortDate(date))}${date === today ? ', today' : ''}. Open the day"><span>${short(i)}</span><b>${+date.slice(8)}</b></button>`;
+    return `<button type="button" class="wk-day${date === today ? ' today' : ''}" data-act="plan-day" data-day="${i}" aria-label="${DAY_NAMES[i]} ${esc(fmtShortDate(date))}${date === today ? ', today' : ''}. Open the day"><span>${two(i)}</span><b>${+date.slice(8)}</b></button>`;
   }).join('');
   const loose = s.plan.days.map((_, i) => `<div class="wk-loose" data-drop="untime" data-day="${i}">${dayParts(s.plan, w, i).filter((x) => !hasTime(x.part)).map((x) => {
     const done = partDone(wt, x.goal, x.part);
@@ -1072,7 +1078,7 @@ function sheetHTML() {
       <option value="">General</option>${TRACKED.map((k) => `<option value="${k}"${k === (task ? task.course : g.course) ? ' selected' : ''}>${esc(COURSES[k].name)}</option>`).join('')}</select></label>
     <div class="field"><span>Days${parts.length > 1 ? ` · split over ${parts.length}` : ''}</span>
       <div class="daypick" role="group" aria-label="Days for this goal">${DAY_NAMES.map((n, d) =>
-        `<button type="button" class="seg" data-act="goal-day" data-id="${id}" data-day="${d}" aria-pressed="${g.parts.some((p) => p.day === d)}">${n.slice(0, 3)}</button>`).join('')}</div>
+        `<button type="button" class="seg" data-act="goal-day" data-id="${id}" data-day="${d}" aria-pressed="${g.parts.some((p) => p.day === d)}" aria-label="${n}">${two(d)}</button>`).join('')}</div>
       <p class="small muted">${parts.length ? 'Pick more days to split the goal between them.' : 'Pick one day, or several to split the goal between them.'}</p></div>
     ${task && parts.length > 1 && task.questions ? `<div class="row between"><span class="small muted">Give each day its questions, or</span><button type="button" class="btn" data-act="qs-split" data-id="${id}">Split questions evenly</button></div>` : ''}
     ${parts.map((p) => `<div class="partbox">
@@ -1147,7 +1153,7 @@ function scheduleCardHTML() {
   const f = ui.classForm;
   return `<section class="card" id="sched"><h2>Classes and hours</h2>
     <div class="daypick" role="group" aria-label="Day">${DAY_NAMES.map((n, i) =>
-      `<button type="button" class="seg" data-act="sched-day" data-day="${i}" aria-pressed="${i === d}">${n.slice(0, 3)}</button>`).join('')}</div>
+      `<button type="button" class="seg" data-act="sched-day" data-day="${i}" aria-pressed="${i === d}" aria-label="${n}">${two(i)}</button>`).join('')}</div>
     <label class="field"><span>${DAY_NAMES[d]} hours</span><input type="text" id="h-hours" data-act="day-hours" data-day="${d}" value="${esc(day.hours)}" placeholder="8:30–20:00" autocomplete="off"></label>
     <p class="label">Classes</p>
     ${day.classes.length ? `<ul class="list">${day.classes.map((c) => f?.id === c.id ? `<li style="display:block">${classFormHTML(f)}</li>` : `<li style="align-items:center">
@@ -1598,7 +1604,11 @@ document.addEventListener('click', async (e) => {
       if (ui.view === 'plan') render(); else location.hash = '#plan';
       break;
 
-    case 'open-goal': ui.sheet = { goalId: el.dataset.id }; ui.confirm = null; render(); break;
+    case 'open-goal':
+      ui.sheet = { goalId: el.dataset.id }; ui.confirm = null; render();
+      // From a row of day marks: the day picker is what they came for.
+      if (el.dataset.focus === 'days') document.querySelector('.sheet .daypick')?.scrollIntoView({ block: 'nearest' });
+      break;
     case 'open-task': ui.sheet = { taskId: el.dataset.id }; ui.confirm = null; render(); break;
 
     case 'task-new': ui.taskForm = { title: '', due: addDays(clock().today, 14), questions: 0, course: 'auto', err: null }; render(); document.getElementById('t-title')?.focus(); break;
