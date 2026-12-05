@@ -1,13 +1,14 @@
 import {
-  COURSES, TRACKED, DAY_NAMES, DEFAULT_PLAN, DEFAULT_SETTINGS, nowLocal, addDays, weekOf, fmtShortDate, guessCourse,
+  COURSES, TRACKED, DAY_NAMES, DEFAULT_PLAN, DEFAULT_SETTINGS, nowLocal, addDays, weekOf, fmtShortDate, guessCourse, dowOf,
   migratePlan, renameCourses, ensureWeek, pruneGoals, weekGoals, repeatOf, sortedParts, goalDone, partDone, dayParts, lateParts,
   unplacedGoals, planningLeft, usualDays, usualSlots, copyWeek,
   DAY_START, DAY_END, toMin, fmtMin, fmtSpan, classMins, partMins, hasTime,
   TASKS, taskGoalId, qKey, allTasks, findTask, taskDone, taskGoals, taskProgress, openTasks, dueLabel, tasksToPlan, taskWarnings,
   MAX_QUESTIONS, daysBetween, qsLabel, partNote, fullTitle, bareTitle, hasDue, dueBy, taskEnd, diffPlan, applyPatch,
+  hasOpens, notOpen, opensBy, firstDay, opensLabel,
 } from './shared.js';
 
-const VERSION = '3.0.1';
+const VERSION = '3.1.0';
 // Preview mode: runs without a server and keeps everything on this device.
 const DEMO = !!globalThis.PLANNER_DEMO;
 const PRE = DEMO ? 'spd-' : 'sp-';
@@ -120,7 +121,7 @@ function prepare(s) {
   renameCourses(s.plan);
   s.ticks ||= {};
   const { week } = clock();
-  ensureWeek(s.plan, week); ensureWeek(s.plan, addDays(week, 7));
+  ensureWeek(s.plan, week, s.ticks[TASKS]); ensureWeek(s.plan, addDays(week, 7), s.ticks[TASKS]);
   return s;
 }
 
@@ -199,7 +200,7 @@ function commitPlan(mutator) {
   const plan = structuredClone(store.state.plan);
   mutator(plan);
   const { week } = clock();
-  ensureWeek(plan, week); ensureWeek(plan, addDays(week, 7));
+  ensureWeek(plan, week, tticks()); ensureWeek(plan, addDays(week, 7), tticks());
   pruneGoals(plan, week, tticks());
   // Only what changed is sent, and the server merges it into its copy (see diffPlan).
   const patch = diffPlan(store.state.plan, plan);
@@ -226,10 +227,18 @@ function withInserted(week, d, id, before) {
 }
 function orderDay(plan, ids) { ids.forEach((id, i) => { const f = findPart(plan, id); if (f) f.p.at = i + 1; }); }
 
+// Homework that isn't open yet can't go on a day before it opens. Says so and returns true.
+function beforeOpen(taskId, week, d) {
+  const t = findTask(store.state.plan, taskId);
+  if (!t || d >= firstDay(t, week)) return false;
+  toast(`${fullTitle(t)} opens ${DAY_NAMES[dowOf(t.opens)]} ${fmtShortDate(t.opens)}`);
+  return true;
+}
+
 // `before`: the part to go in front of, null for the end of the day, undefined when no position was picked.
 function placeGoal(goalId, d, quiet, before) {
   const g = findGoal(store.state.plan, goalId);
-  if (!g) return;
+  if (!g || beforeOpen(g.taskId, g.week, d)) return;
   if (g.parts.some((p) => p.day === d)) { toast(`Already on ${DAY_NAMES[d]}`); return; }
   const id = uid();
   const order = before === undefined ? null : withInserted(g.week, d, id, before);
@@ -239,7 +248,7 @@ function placeGoal(goalId, d, quiet, before) {
 }
 function movePart(partId, d, before) {
   const f = findPart(store.state.plan, partId);
-  if (!f) return;
+  if (!f || beforeOpen(f.g.taskId, f.g.week, d)) return;
   const same = f.p.day === d;
   // The goal is already on that day: the two parts become one.
   if (!same && f.g.parts.some((p) => p.day === d)) {
@@ -276,7 +285,7 @@ function removePart(partId, quiet) {
 // Gives a part a time of day (or takes it away with start = null), moving it to day `d` if needed.
 function setPartTime(partId, d, start) {
   const f = findPart(store.state.plan, partId);
-  if (!f) return;
+  if (!f || beforeOpen(f.g.taskId, f.g.week, d)) return;
   if (f.p.day !== d && f.g.parts.some((p) => p.day === d)) { toast(`${fullTitle(f.g)} is already on ${DAY_NAMES[d]}`); return; }
   if (f.p.day === d && (hasTime(f.p) ? f.p.start : null) === start) return;
   commitPlan((p) => {
@@ -289,7 +298,7 @@ function setPartTime(partId, d, start) {
 // A goal dropped straight onto an hour: it goes on that day at that time.
 function placeGoalAt(goalId, d, start) {
   const g = findGoal(store.state.plan, goalId);
-  if (!g) return;
+  if (!g || beforeOpen(g.taskId, g.week, d)) return;
   const there = g.parts.find((p) => p.day === d);
   if (there) { setPartTime(there.id, d, start); return; }
   commitPlan((p) => { findGoal(p, goalId).parts.push({ id: uid(), day: d, note: '', at: Date.now(), start }); });
@@ -302,6 +311,7 @@ function placeTask(taskId, d, before, start) {
   const t = findTask(store.state.plan, taskId);
   if (!t) return;
   const w = planWeek();
+  if (beforeOpen(t.id, w, d)) return;
   const gid = taskGoalId(t.id, w);
   const pid = uid();
   const order = before === undefined ? null : withInserted(w, d, pid, before);
@@ -335,7 +345,7 @@ function lastLayout(t, w) {
   for (const g of plan.goals.filter((x) => x.taskId === prev && !x.deleted).sort((a, b) => (a.week < b.week ? -1 : 1))) {
     for (const p of sortedParts(g)) if (!seen.has(p.day)) seen.set(p.day, { day: p.day, ...(hasTime(p) ? { start: p.start, mins: partMins(p) } : {}) });
   }
-  const slots = [...seen.values()].sort((a, b) => a.day - b.day).filter((x) => { const d = addDays(w, x.day); return d >= today && d <= dueBy(t); });
+  const slots = [...seen.values()].sort((a, b) => a.day - b.day).filter((x) => { const d = addDays(w, x.day); return d >= today && d <= dueBy(t) && !notOpen(t, d); });
   const pt = findTask(plan, prev) || plan.goals.find((g) => g.taskId === prev);
   const from = pt ? fullTitle(pt) : 'last time';
   return slots.length ? { slots, from } : null;
@@ -483,14 +493,19 @@ function saveTask() {
   const title = String(f.title || '').trim().slice(0, 120);
   if (!title) { f.err = 'Give it a name, like “Quantum HW2”.'; render(); document.getElementById('t-title')?.focus(); return; }
   if (!f.noDue && !/^\d{4}-\d{2}-\d{2}$/.test(f.due || '')) { f.err = 'Pick the due date, or tick “No due date”.'; render(); return; }
+  const later = f.later && /^\d{4}-\d{2}-\d{2}$/.test(f.opens || '');
+  if (f.later && !later) { f.err = 'Pick the day it opens, or untick “Opens later”.'; render(); return; }
+  if (later && !f.noDue && f.opens > f.due) { f.err = 'It opens after its due date. Check the two dates.'; render(); return; }
   const task = {
     id: uid(), title, course: f.course === 'auto' ? guessCourse(title) : f.course, due: f.noDue ? '' : f.due,
     questions: Math.max(0, Math.min(MAX_QUESTIONS, +f.questions || 0)), created: clock().today,
+    ...(later && f.opens > clock().today ? { opens: f.opens } : {}),
   };
   ui.taskForm = null; ui.sheet = null;
   document.activeElement?.blur();
   commitPlan((p) => { (p.tasks ||= []).push(task); });
-  toast(`${fullTitle(task)}: ${hasDue(task) ? dueLabel(task.due, clock().today) : 'no due date'}. Add it to a week when you start.`);
+  toast(hasOpens(task) ? `${fullTitle(task)}: ${opensLabel(task, clock().today)}. It joins that week’s goals then.`
+    : `${fullTitle(task)}: ${hasDue(task) ? dueLabel(task.due, clock().today) : 'no due date'}. Add it to a week when you start.`);
 }
 
 // ---------- Rendering ----------
@@ -566,7 +581,8 @@ function goalHTML(g, week, opts = {}) {
   const done = goalDone(wt, g);
   const loose = !g.parts.length && !done;
   const task = findTask(s.plan, g.taskId);
-  const extra = [done ? '<span class="tag ok">done</span>' : loose ? '<span class="tag warn">no day yet</span>' : '', task && !taskDone(tticks(), task) ? (hasDue(task) ? dueInTag(task) : '') + progHTML(task) : ''];
+  const closed = task && notOpen(task, clock().today);
+  const extra = [done ? '<span class="tag ok">done</span>' : closed ? `<span class="tag opens">${esc(opensLabel(task, clock().today))}</span>` : loose ? '<span class="tag warn">no day yet</span>' : '', task && !taskDone(tticks(), task) ? (hasDue(task) ? dueInTag(task) : '') + progHTML(task) : ''];
   return `<li class="goal${done ? ' done' : ''}${loose ? ' loose' : ''}" style="${cstyle(g.course)}"${opts.drag ? ` data-drag="goal" data-id="${esc(g.id)}"` : ''}>
     ${opts.drag ? GRIP : ''}
     <div class="goal-main">
@@ -648,6 +664,12 @@ function dueInTag(t) {
   return `<span class="tag due${n < 0 ? ' late' : n <= 2 ? ' warn' : ''}">${esc(dueIn(t))}</span>`;
 }
 
+// "opens in 12 days", "opens tomorrow".
+function opensIn(t) {
+  const n = daysBetween(clock().today, t.opens);
+  return n === 1 ? 'opens tomorrow' : n <= 6 ? opensLabel(t, clock().today) : `opens ${fmtShortDate(t.opens)} (in ${n} days)`;
+}
+
 // The weeks a homework is in, with the days it's on: "This week · Su Th".
 function hwWeeksHTML(t) {
   const s = store.state;
@@ -670,15 +692,16 @@ function hwCardHTML(t) {
   const warns = done ? [] : taskWarnings(s.plan, s.ticks, t, clock().today);
   const w = planWeek();
   const g = s.plan.goals.find((x) => x.id === taskGoalId(t.id, w) && !x.deleted);
+  const closed = !done && notOpen(t, clock().today);
   let act = '';
   if (!done) {
     act = handInBtn(t);
-    if (!act && !g && dueBy(t) >= w) act = `${sameDaysBtn(t, w)}<button type="button" class="btn small-btn" data-act="task-week" data-id="${esc(t.id)}" data-week="${esc(w)}">Add to ${esc(weekName(w).toLowerCase())}</button>`;
+    if (!act && !g && dueBy(t) >= w && opensBy(t, w)) act = `${sameDaysBtn(t, w)}<button type="button" class="btn small-btn" data-act="task-week" data-id="${esc(t.id)}" data-week="${esc(w)}">Add to ${esc(weekName(w).toLowerCase())}</button>`;
     else if (!act && g && !g.parts.length) act = sameDaysBtn(t, w, g) || `<button type="button" class="btn small-btn" data-act="open-goal" data-id="${esc(g.id)}" data-focus="days">Pick days</button>`;
   }
-  return `<li class="hwcard${done ? ' done' : ''}" style="${cstyle(t.course)}">
+  return `<li class="hwcard${done ? ' done' : ''}${closed ? ' upcoming' : ''}" style="${cstyle(t.course)}">
     <button type="button" class="hw-body" data-act="open-task" data-id="${esc(t.id)}">
-      ${nameHTML(t, null, [done ? `<span class="tag ok">${doneWord(t)}</span>` : dueInTag(t)])}
+      ${nameHTML(t, null, [done ? `<span class="tag ok">${doneWord(t)}</span>` : closed ? `<span class="tag opens">${esc(opensIn(t))}</span>${hasDue(t) ? dueInTag(t) : ''}` : dueInTag(t)])}
       ${pr.of ? `<span class="hw-prog"><span class="prog" aria-hidden="true"><i style="width:${Math.round(pr.done / pr.of * 100)}%"></i></span><span class="num">${pr.done}/${pr.of}</span><span class="muted">questions done</span></span>` : ''}
       ${hwWeeksHTML(t)}
       ${warnsHTML(warns)}
@@ -700,6 +723,8 @@ function newTaskSheetHTML() {
       <label class="field"><span>Questions</span><select id="t-q" data-act="tf" data-k="questions">${qOptions(+f.questions || 0)}</select></label>
     </div>
     <label class="toggle"><input type="checkbox" id="t-nodue" data-act="tf-nodue"${f.noDue ? ' checked' : ''}> No due date</label>
+    <label class="toggle"><input type="checkbox" id="t-later" data-act="tf-later"${f.later ? ' checked' : ''}> Opens later</label>
+    ${f.later ? `<label class="field"><span>Opens on</span><input type="date" id="t-opens" data-act="tf" data-k="opens" value="${esc(f.opens || '')}"></label>` : ''}
     <label class="field"><span>Course</span><select id="t-course" data-act="tf" data-k="course">
       <option value="auto"${f.course === 'auto' ? ' selected' : ''}>Guess from the name</option>
       <option value=""${f.course === '' ? ' selected' : ''}>General</option>
@@ -714,7 +739,7 @@ function newTaskSheetHTML() {
 function dueSoonHTML() {
   const s = store.state;
   const { today } = clock();
-  const open = openTasks(s.plan, tticks()).filter((t) => (hasDue(t) && daysBetween(today, t.due) <= 14) || taskWarnings(s.plan, s.ticks, t, today).length);
+  const open = openTasks(s.plan, tticks()).filter((t) => !notOpen(t, today) && ((hasDue(t) && daysBetween(today, t.due) <= 14) || taskWarnings(s.plan, s.ticks, t, today).length));
   if (!open.length) return '';
   const warned = open.filter((t) => taskWarnings(s.plan, s.ticks, t, today).length).length;
   return `<section class="card"><div class="card-head"><h2>Homework due soon</h2><span class="small ${warned ? 'warn-text' : 'muted'}">${warned ? `${warned} need${warned === 1 ? 's' : ''} attention` : `${open.length} open`}</span></div>
@@ -728,13 +753,20 @@ function viewHomework() {
   const s = store.state;
   const { today } = clock();
   const tt = tticks();
-  const open = openTasks(s.plan, tt);
+  const all = openTasks(s.plan, tt);
+  // Not open yet: on its own shelf, soonest to open first.
+  const upcoming = all.filter((t) => notOpen(t, today)).sort((a, b) => (a.opens < b.opens ? -1 : a.opens > b.opens ? 1 : 0));
+  const open = all.filter((t) => !notOpen(t, today));
   const done = allTasks(s.plan).filter((t) => taskDone(tt, t)).sort((a, b) => (taskEnd(s.plan, a) < taskEnd(s.plan, b) ? 1 : -1));
   const warned = open.filter((t) => taskWarnings(s.plan, s.ticks, t, today).length).length;
-  let h = headerHTML('Homework', open.length ? `${open.length} open${warned ? ` · ${warned} need${warned === 1 ? 's' : ''} attention` : ''}` : 'Nothing open');
+  let h = headerHTML('Homework', open.length ? `${open.length} open${warned ? ` · ${warned} need${warned === 1 ? 's' : ''} attention` : ''}${upcoming.length ? ` · ${upcoming.length} upcoming` : ''}` : upcoming.length ? `Nothing open · ${upcoming.length} upcoming` : 'Nothing open');
   h += '<div class="row"><button type="button" class="btn primary" data-act="task-new">+ Add homework</button></div>';
   h += open.length ? `<ul class="hwlist cards">${open.map(hwCardHTML).join('')}</ul>`
-    : '<section class="card"><p class="small muted">Add homework when it’s published, with its due date. It stays here until you hand it in. Add it to each week you work on it, then put it on days in Plan.</p></section>';
+    : upcoming.length ? '' : '<section class="card"><p class="small muted">Add homework when it’s published, with its due date. It stays here until you hand it in. Add it to each week you work on it, then put it on days in Plan.</p></section>';
+  if (upcoming.length) {
+    h += `<div class="shelf-head"><h2>Upcoming</h2><span class="small muted">joins the week it opens</span></div>
+      <ul class="hwlist cards">${upcoming.map(hwCardHTML).join('')}</ul>`;
+  }
   if (done.length) {
     const fold = ui.doneOpen;
     h += `<section class="card fold${fold ? ' open' : ''}"><div class="bar-row">
@@ -766,19 +798,22 @@ function taskSheetHTML(t) {
   const pr = taskProgress(tt, t);
   const warns = done ? [] : taskWarnings(s.plan, s.ticks, t, today);
   const sessions = taskGoals(s.plan, t).sort((a, b) => (a.week < b.week ? -1 : 1));
-  const adds = done ? [] : [week, addDays(week, 7)].filter((w) => dueBy(t) >= w && !sessions.some((g) => g.week === w));
+  const adds = done ? [] : [week, addDays(week, 7)].filter((w) => dueBy(t) >= w && opensBy(t, w) && !sessions.some((g) => g.week === w));
   const del = ui.confirm === 'del-task'
     ? `<button type="button" class="btn danger" data-act="task-delete" data-id="${id}">Delete homework</button><button type="button" class="btn ghost" data-act="cancel-confirm">Keep</button>`
     : '<button type="button" class="btn ghost danger" data-act="confirm" data-key="del-task">Delete</button>';
   return `<div class="scrim" data-act="sheet-close"></div>
   <section class="sheet" role="dialog" aria-modal="true" aria-label="Homework">
-    <div class="card-head"><p class="label">Homework · ${esc(done ? doneWord(t) : dueLabel(t.due, today))}</p><button type="button" class="btn primary" data-act="sheet-close">Done</button></div>
+    <div class="card-head"><p class="label">Homework · ${esc(done ? doneWord(t) : notOpen(t, today) ? opensLabel(t, today) : dueLabel(t.due, today))}</p><button type="button" class="btn primary" data-act="sheet-close">Done</button></div>
     <label class="field"><span>Homework</span><input type="text" id="ts-title" data-act="task-title" data-id="${id}" value="${esc(t.title)}" autocomplete="off"></label>
     <div class="row">
       <label class="field"><span>Due</span>${hasDue(t) ? `<input type="date" id="ts-due" data-act="task-due" data-id="${id}" value="${esc(t.due)}">` : '<div class="nodue">No due date</div>'}</label>
       <label class="field"><span>Questions</span><select id="ts-q" data-act="task-qn" data-id="${id}">${qOptions(pr.of)}</select></label>
     </div>
     ${done ? '' : `<label class="toggle"><input type="checkbox" id="ts-nodue" data-act="task-nodue" data-id="${id}"${hasDue(t) ? '' : ' checked'}> No due date</label>`}
+    ${done ? '' : notOpen(t, today) ? `<div class="row between"><label class="field"><span>Opens on</span><input type="date" id="ts-opens" data-act="task-opens" data-id="${id}" value="${esc(t.opens)}"></label>
+      <button type="button" class="btn ghost" data-act="task-open-now" data-id="${id}">It’s open now</button></div>`
+      : sessions.length ? '' : `<button type="button" class="btn ghost" data-act="task-later" data-id="${id}">Opens later?</button>`}
     <label class="field"><span>Course</span><select id="ts-course" data-act="task-course" data-id="${id}">
       <option value="">General</option>${TRACKED.map((k) => `<option value="${k}"${k === t.course ? ' selected' : ''}>${esc(COURSES[k].name)}</option>`).join('')}</select></label>
     ${warnsHTML(warns)}
@@ -947,7 +982,7 @@ function viewPlan() {
   // in the Homework tab; a line points there when some due by then isn't in this week.
   const tt = tticks();
   const ordered = [...goals.filter((g) => g.taskId), ...goals.filter((g) => !g.taskId)];
-  const outside = openTasks(s.plan, tt).filter((t) => dueBy(t) >= w && !goals.some((g) => g.taskId === t.id)).length;
+  const outside = openTasks(s.plan, tt).filter((t) => dueBy(t) >= w && opensBy(t, w) && !goals.some((g) => g.taskId === t.id)).length;
   const headStatus = loose ? `${loose} without a day` : goals.length ? 'all on a day' : '';
   const tray = `<section class="card tray" data-drop="tray">
     <div class="card-head"><h2>Goals</h2><span class="small ${loose ? 'warn-text' : 'muted'}">${esc(headStatus)}</span></div>
@@ -1229,8 +1264,8 @@ function sheetHTML() {
       <option value="">General</option>${TRACKED.map((k) => `<option value="${k}"${k === (task ? task.course : g.course) ? ' selected' : ''}>${esc(COURSES[k].name)}</option>`).join('')}</select></label>
     <div class="field"><span>Days${parts.length > 1 ? ` · split over ${parts.length}` : ''}</span>
       <div class="daypick" role="group" aria-label="Days for this goal">${DAY_NAMES.map((n, d) =>
-        `<button type="button" class="seg" data-act="goal-day" data-id="${id}" data-day="${d}" aria-pressed="${g.parts.some((p) => p.day === d)}" aria-label="${n}">${two(d)}</button>`).join('')}</div>
-      <p class="small muted">${parts.length ? 'Pick more days to split the goal between them.' : 'Pick one day, or several to split the goal between them.'}</p></div>
+        `<button type="button" class="seg" data-act="goal-day" data-id="${id}" data-day="${d}" aria-pressed="${g.parts.some((p) => p.day === d)}" aria-label="${n}"${task && d < firstDay(task, g.week) && !g.parts.some((p) => p.day === d) ? ' disabled' : ''}>${two(d)}</button>`).join('')}</div>
+      <p class="small muted">${task && firstDay(task, g.week) > 0 ? `It opens ${DAY_NAMES[dowOf(task.opens)]} ${esc(fmtShortDate(task.opens))}, so earlier days are off. ` : ''}${parts.length ? 'Pick more days to split the goal between them.' : 'Pick one day, or several to split the goal between them.'}</p></div>
     ${task && parts.length > 1 && task.questions ? `<div class="row between"><span class="small muted">Give each day its questions, or</span><button type="button" class="btn" data-act="qs-split" data-id="${id}">Split questions evenly</button></div>` : ''}
     ${parts.map((p) => `<div class="partbox">
       <label class="field"><span>${DAY_NAMES[p.day]}${partDone(wt, g, p) ? ' · done' : ''}</span>
@@ -1769,6 +1804,21 @@ document.addEventListener('click', async (e) => {
     case 'task-new': ui.taskForm = { title: '', due: addDays(clock().today, 14), questions: 0, course: 'auto', err: null }; ui.sheet = { newTask: true }; ui.confirm = null; render(); document.getElementById('t-title')?.focus(); break;
     case 'task-cancel': ui.taskForm = null; ui.sheet = null; render(); break;
     case 'task-save': saveTask(); break;
+    case 'task-open-now': {
+      const id = el.dataset.id;
+      commitPlan((p) => { const x = findTask(p, id); if (x) delete x.opens; });
+      toast('Open now. Add it to a week when you start.');
+      break;
+    }
+    case 'task-later': {
+      const id = el.dataset.id; const t = findTask(s.plan, id); if (!t) break;
+      const { today } = clock();
+      if (hasDue(t) && t.due <= today) { toast('It’s due already'); break; }
+      const on = hasDue(t) && t.due < addDays(today, 7) ? addDays(today, 1) : addDays(today, 7);
+      commitPlan((p) => { const x = findTask(p, id); if (x) x.opens = on; });
+      render(); document.getElementById('ts-opens')?.focus();
+      break;
+    }
     case 'done-toggle': ui.doneOpen = !ui.doneOpen; render(); break;
     case 'task-week': {
       const t = findTask(s.plan, el.dataset.id); const w = el.dataset.week; if (!t || !w) break;
@@ -1968,7 +2018,7 @@ document.addEventListener('click', async (e) => {
         const r = await api(`/api/history?id=${encodeURIComponent(el.dataset.id)}`);
         const plan = r.plan;
         const { week } = clock();
-        ensureWeek(plan, week); ensureWeek(plan, addDays(week, 7));
+        ensureWeek(plan, week, tticks()); ensureWeek(plan, addDays(week, 7), tticks());
         commit({ type: 'plan', plan });
         ui.history = null;
         toast('Restored. The plan before this is in Earlier versions.');
@@ -2041,6 +2091,24 @@ document.addEventListener('change', (e) => {
     if (v === s.plan.days[d].hours) return;
     holdRender();
     commitPlan((p) => { p.days[d].hours = v; });
+  } else if (act === 'tf-later' && ui.taskForm) {
+    ui.taskForm.later = el.checked; ui.taskForm.err = null;
+    if (el.checked && !ui.taskForm.opens) ui.taskForm.opens = addDays(clock().today, 7);
+    render();
+  } else if (act === 'task-opens') {
+    const id = el.dataset.id; const t = findTask(s.plan, id);
+    if (!t) return;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(el.value) || el.value === t.opens) { el.value = t.opens || ''; return; }
+    if (hasDue(t) && el.value > t.due) { el.value = t.opens || ''; toast('That’s after its due date'); return; }
+    holdRender();
+    const { week } = clock();
+    commitPlan((p) => {
+      const x = findTask(p, id);
+      if (el.value > clock().today) x.opens = el.value; else delete x.opens;
+      // It no longer joins the week it used to open in: an empty entry there goes.
+      p.goals = p.goals.filter((g) => !(g.taskId === id && !g.parts.length && g.week >= week && g.week !== weekOf(el.value)));
+    });
+    toast(el.value > clock().today ? `Now ${opensLabel({ opens: el.value }, clock().today)}` : 'Open now');
   } else if (act === 'tf-nodue' && ui.taskForm) {
     ui.taskForm.noDue = el.checked; ui.taskForm.err = null;
     render();

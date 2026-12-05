@@ -3,7 +3,7 @@ import { sendPush } from './push.js';
 import {
   DEFAULT_PLAN, DEFAULT_SETTINGS, DAY_NAMES, migratePlan, renameCourses, ensureWeek, nowLocal, weekOf, addDays, dowOf,
   dayParts, lateParts, openToday, unplacedGoals, planningLeft, partLabel, fullTitle,
-  TASKS, openTasks, taskProgress, tasksToPlan, daysBetween, hasDue, applyPatch,
+  TASKS, openTasks, taskProgress, tasksToPlan, daysBetween, hasDue, applyPatch, notOpen,
 } from '../public/shared.js';
 
 const SCHEMA = [
@@ -206,9 +206,9 @@ export async function buildReminder(env, when, slot) {
   const next = addDays(week, 7);
   // Repeating goals are filled in here without saving, exactly as the phone does.
   const plan = structuredClone(saved);
-  ensureWeek(plan, week); ensureWeek(plan, next);
   const tickRows = async (w) => Object.fromEntries((await db.prepare('SELECT item, done FROM ticks WHERE week = ?').bind(w).all()).results.map((r) => [r.item, { done: r.done }]));
   const [wt, tt] = await Promise.all([tickRows(week), tickRows(TASKS)]);
+  ensureWeek(plan, week, tt); ensureWeek(plan, next, tt);
 
   // Saturday is planning day: say so while next week still has goals without a day,
   // or homework due soon that isn't in next week yet.
@@ -221,7 +221,7 @@ export async function buildReminder(env, when, slot) {
   const planNext = planBits.length ? `Plan next week: ${planBits.join(', ')}` : null;
 
   // Homework due today or tomorrow, with the questions still open.
-  const dueSoon = openTasks(plan, tt).filter((t) => { if (!hasDue(t)) return false; const n = daysBetween(today, t.due); return n >= 0 && n <= 1; }).map((t) => {
+  const dueSoon = openTasks(plan, tt).filter((t) => { if (!hasDue(t) || notOpen(t, today)) return false; const n = daysBetween(today, t.due); return n >= 0 && n <= 1; }).map((t) => {
     const pr = taskProgress(tt, t);
     const state = pr.left ? ` (${plural(pr.left, 'question')} left)` : pr.of ? ' (done, hand it in)' : '';
     return `${fullTitle(t)} due ${t.due === today ? 'today' : 'tomorrow'}${state}`;
@@ -233,6 +233,9 @@ export async function buildReminder(env, when, slot) {
     const loose = unplacedGoals(plan, wt, week);
     const lines = [];
     if (todays.length) lines.push(listed(todays));
+    // Homework that opens today: it's in this week's goals, waiting for a day.
+    const opening = openTasks(plan, tt).filter((t) => t.opens === today);
+    if (opening.length) lines.push(`${opening.map(fullTitle).join(', ')} ${opening.length === 1 ? 'is' : 'are'} open now`);
     lines.push(...dueSoon);
     if (behind.length) lines.push(`${behind.length} behind from earlier this week`);
     if (loose.length) lines.push(`${plural(loose.length, 'goal')} not on any day`);

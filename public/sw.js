@@ -1,6 +1,6 @@
 // Offline support and notifications.
 // Bump CACHE to ship a new version of the app: phones only pick up changed files then.
-const CACHE = 'planner-v26';
+const CACHE = 'planner-v27';
 const SHELL = [
   '/', '/app.js', '/shared.js', '/styles.css', '/manifest.webmanifest',
   '/icons/icon-192.png', '/icons/icon-512.png', '/icons/apple-touch-icon.png',

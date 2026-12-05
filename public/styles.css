@@ -444,3 +444,11 @@ p.label.sect { margin-bottom: -4px; }
 .ev.mini.narrow .ev-name { display: none; }
 .ev.goal.mini { border-left-width: 3px; }
 ::placeholder { color: var(--muted); opacity: .75; }
+
+/* Homework that isn't open yet: its own shelf, greyed until the day it opens. */
+.shelf-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 14px 2px 2px; }
+.hwcard.upcoming .hw-body::before { opacity: .35; }
+.hwcard.upcoming .nm-t, .hwcard.upcoming .hw-weeks { color: var(--muted); }
+.hwlist.cards > .hwcard.upcoming { border-style: dashed; }
+.tag.opens { border-style: dashed; }
+.daypick .seg:disabled { opacity: .3; cursor: not-allowed; }

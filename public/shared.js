@@ -210,8 +210,19 @@ export const instanceId = (repeatId, week) => `${repeatId}@${week}`;
 
 // Makes sure every repeating goal has its entry for this week. Ids are fixed
 // (repeat + week), so the phone and the server always agree without saving anything.
-export function ensureWeek(plan, week) {
+// Homework that opens during `week` joins it too, with no days yet, so it waits in that
+// week's goals to be placed. Taken off (deleted) stays off. `tt`: the TASKS ticks, so
+// homework already handed in doesn't come back.
+export function ensureWeek(plan, week, tt) {
   let changed = false;
+  const end = addDays(week, 6);
+  for (const t of plan.tasks || []) {
+    if (t.deleted || !hasOpens(t) || t.opens < week || t.opens > end || tt?.[t.id]?.done) continue;
+    const id = taskGoalId(t.id, week);
+    if (plan.goals.some((g) => g.id === id)) continue;
+    plan.goals.push({ id, title: t.title, course: t.course, week, taskId: t.id, parts: [] });
+    changed = true;
+  }
   for (const r of plan.repeats || []) {
     if (r.since > week) continue;
     const id = instanceId(r.id, week);
@@ -364,7 +375,9 @@ export function fullTitle(x) {
 }
 
 // ---------- Homework with a due date ----------
-//   plan.tasks   { id, title, course, due: 'YYYY-MM-DD' or '' for no due date, questions: n (0 = no checklist), created, dueWas? }
+//   plan.tasks   { id, title, course, due: 'YYYY-MM-DD' or '' for no due date, questions: n (0 = no checklist), created, dueWas?, opens? }
+// `opens` ('YYYY-MM-DD', optional): homework published ahead but not open until that day. Until
+// then it waits under Upcoming: no warnings, no reminders, and it can't go on a day before it opens.
 // Homework with no due date (some courses don't set one) keeps the checklist and weeks, but
 // gets no due-date warnings or reminders. For "is it still due by week X" it counts as never due.
 // A task isn't tied to a week. Each week it's worked on, it gets a goal in that week with
@@ -381,6 +394,22 @@ export const taskGoals = (plan, t) => (plan.goals || []).filter((g) => g.taskId 
 export const MAX_QUESTIONS = 20;
 export const hasDue = (t) => /^\d{4}-\d{2}-\d{2}$/.test(t?.due || '');
 export const dueBy = (t) => (hasDue(t) ? t.due : '9999-12-31');
+export const hasOpens = (t) => /^\d{4}-\d{2}-\d{2}$/.test(t?.opens || '');
+// Not open yet on `date`.
+export const notOpen = (t, date) => hasOpens(t) && t.opens > date;
+// Opens on some day of `week` or before: it can be planned in that week.
+export const opensBy = (t, week) => !hasOpens(t) || t.opens <= addDays(week, 6);
+// The first day of `week` it can go on (0 = Sunday), or 7 when it opens after that week.
+export const firstDay = (t, week) => (hasOpens(t) ? Math.max(0, Math.min(7, daysBetween(week, t.opens))) : 0);
+// "opens tomorrow", "opens Thu", "opens 17 Dec".
+export function opensLabel(t, today) {
+  if (!hasOpens(t)) return '';
+  const n = daysBetween(today, t.opens);
+  if (n <= 0) return 'open';
+  if (n === 1) return 'opens tomorrow';
+  if (n <= 6) return `opens ${DAY_NAMES[dowOf(t.opens)].slice(0, 3)}`;
+  return `opens ${fmtShortDate(t.opens)}`;
+}
 // The last day of the last week it was in, or the day it was added.
 export function lastWorked(plan, t) {
   let d = t.created || '';
@@ -413,13 +442,13 @@ export function dueLabel(due, today) {
 
 // Open tasks due by `until` (inclusive) that have no goal in `week` yet: the ones to plan in.
 export function tasksToPlan(plan, tt, week, until = addDays(week, 9)) {
-  return openTasks(plan, tt).filter((t) => hasDue(t) && t.due >= week && t.due <= until && !plan.goals.some((g) => g.id === taskGoalId(t.id, week) && !g.deleted));
+  return openTasks(plan, tt).filter((t) => hasDue(t) && opensBy(t, week) && t.due >= week && t.due <= until && !plan.goals.some((g) => g.id === taskGoalId(t.id, week) && !g.deleted));
 }
 
 // Everything worth warning about for one task. `ticks` is every week's ticks, by week.
 export function taskWarnings(plan, ticks, t, today) {
   const tt = ticks?.[TASKS] || {};
-  if (taskDone(tt, t) || !hasDue(t)) return [];
+  if (taskDone(tt, t) || !hasDue(t) || notOpen(t, today)) return [];
   const out = [];
   const days = daysBetween(today, t.due);
   // Every question is done but it isn't handed in yet: that's the only thing left to say.
