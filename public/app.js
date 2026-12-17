@@ -1,14 +1,14 @@
 import {
   COURSES, TRACKED, DAY_NAMES, DEFAULT_PLAN, DEFAULT_SETTINGS, nowLocal, addDays, weekOf, fmtShortDate, guessCourse, dowOf,
   migratePlan, renameCourses, ensureWeek, pruneGoals, weekGoals, repeatOf, sortedParts, goalDone, partDone, dayParts, lateParts,
-  unplacedGoals, planningLeft, usualDays, usualSlots, copyWeek,
+  unplacedGoals, planningLeft, usualDays, usualSlots, copyWeek, canMove, lastDay, moveGoal,
   DAY_START, DAY_END, toMin, fmtMin, fmtSpan, classMins, partMins, hasTime,
   TASKS, taskGoalId, qKey, allTasks, findTask, taskDone, taskGoals, taskProgress, openTasks, dueLabel, tasksToPlan, taskWarnings,
   MAX_QUESTIONS, daysBetween, qsLabel, partNote, fullTitle, bareTitle, hasDue, dueBy, taskEnd, diffPlan, applyPatch,
   hasOpens, notOpen, opensBy, firstDay, opensLabel,
 } from './shared.js';
 
-const VERSION = '3.1.0';
+const VERSION = '3.2.0';
 // Preview mode: runs without a server and keeps everything on this device.
 const DEMO = !!globalThis.PLANNER_DEMO;
 const PRE = DEMO ? 'spd-' : 'sp-';
@@ -710,6 +710,26 @@ function hwCardHTML(t) {
   </li>`;
 }
 
+// "Move to next week", for a goal of this week that isn't done. Homework due before next week
+// can't move, and says why. Homework due during next week says where its later days go.
+function moveHTML(g) {
+  const s = store.state;
+  const { week, today } = clock();
+  if (g.week !== week || goalDone(s.ticks[week], g)) return '';
+  const next = addDays(week, 7);
+  const t = findTask(s.plan, g.taskId);
+  if (t && taskDone(tticks(), t)) return '';
+  const on = t && hasDue(t) ? `${DAY_NAMES[dowOf(t.due)]} ${fmtShortDate(t.due)}` : '';
+  if (!canMove(s.plan, g, next)) {
+    return on && t.due < next ? `<p class="small muted">${t.due < today ? `It was due ${esc(on)}` : `It’s due ${esc(on)}`}, so it can’t move to next week. If the deadline changed, edit the due date${ui.sheet?.taskId ? '' : ' in Homework'} first.</p>` : '';
+  }
+  const wt = s.ticks[week] || {};
+  const last = lastDay(t, next);
+  const late = g.parts.filter((p) => !partDone(wt, g, p) && p.day > last).sort((a, b) => a.day - b.day);
+  return `<div class="field"><button type="button" class="btn" data-act="goal-next" data-id="${esc(g.id)}">Move to next week</button>
+    ${late.length ? `<p class="small muted">It’s due ${esc(on)}, so ${esc(andList(late.map((p) => DAY_NAMES[p.day])))} will go on ${DAY_NAMES[last]} instead.</p>` : ''}</div>`;
+}
+
 // The sheet for new homework.
 function newTaskSheetHTML() {
   const f = ui.taskForm;
@@ -825,8 +845,9 @@ function taskSheetHTML(t) {
         return `<li style="align-items:center"><div class="grow"><b class="small">${esc(weekName(g.week))}</b><div class="small muted">${days.length ? esc(days.join(', ')) : 'not on a day yet'}</div></div>
           ${g.week >= week ? `<button type="button" class="btn ghost" data-act="open-goal" data-id="${esc(g.id)}">Days</button>` : ''}</li>`;
       }).join('')}</ul>` : '<p class="small muted">Not in any week yet.</p>'}
-      ${adds.length ? `<div class="row">${adds.map((w) => `<button type="button" class="btn" data-act="task-week" data-id="${id}" data-week="${esc(w)}">Add to ${esc(weekName(w).toLowerCase())}</button>`).join('')}</div>` : ''}
+      ${adds.length ? `<div class="row">${adds.map((w) => `<button type="button" class="btn" data-act="task-week" data-id="${id}" data-week="${esc(w)}">${sessions.some((g) => g.week === week) ? 'Also add to' : 'Add to'} ${esc(weekName(w).toLowerCase())}</button>`).join('')}</div>` : ''}
     </div>
+    ${sessions.filter((g) => g.week === week).map(moveHTML).join('')}
     <div class="row between">
       <button type="button" class="btn${!done && pr.of && !pr.left ? ' primary' : ''}" data-act="task-done" data-id="${id}">${hasDue(t) ? (done ? 'Not handed in yet' : 'Mark handed in') : (done ? 'Not finished yet' : 'Mark finished')}</button>
       <div class="row tight">${del}</div>
@@ -1283,6 +1304,7 @@ function sheetHTML() {
         <p class="small muted">Ticking a day means you worked on it. The homework stays open across weeks until you mark it ${hasDue(task) ? 'handed in' : 'finished'}.</p>
       </div>`
       : `<label class="toggle"><input type="checkbox" id="s-rep" data-act="goal-repeat" data-id="${id}"${rep ? ' checked' : ''}> Repeat every week</label>`}
+    ${moveHTML(g)}
     <div class="row between">
       <button type="button" class="btn" data-act="goal-whole" data-id="${id}">${done ? 'Mark as not done' : task ? 'Done for this week' : 'Mark the whole goal done'}</button>
       <div class="row tight">${del}</div>
@@ -1988,7 +2010,9 @@ document.addEventListener('click', async (e) => {
       ui.sheet = null; ui.confirm = null;
       commitPlan((p) => {
         if (repeatOf(p, g)) stopRepeat(p, g.repeatId, g.week);
-        p.goals = p.goals.filter((x) => x.id !== id);
+        // Homework stays as a deleted entry, or the week it opens in would add it again.
+        if (g.taskId) { const x = findGoal(p, id); x.deleted = true; x.parts = []; }
+        else p.goals = p.goals.filter((x) => x.id !== id);
       });
       toast(g.taskId ? 'Taken off this week. It’s still in Homework.' : 'Goal deleted');
       break;
@@ -2001,6 +2025,34 @@ document.addEventListener('click', async (e) => {
         g.week = week; g.parts = [];
       });
       toast('Moved to this week. Put it on a day.');
+      break;
+    }
+    case 'goal-next': {
+      const g = findGoal(s.plan, el.dataset.id); if (!g) break;
+      const name = fullTitle(g); const to = addDays(week, 7);
+      const before = structuredClone(s.plan.goals);
+      let res = null;
+      ui.sheet = null; ui.confirm = null;
+      commitPlan((p) => { res = moveGoal(p, s.ticks, g.id, to, uid); });
+      if (!res) { toast('It can’t move to next week'); break; }
+      // Work that joined something already ticked next week isn't done yet.
+      const wt = store.state.ticks[to] || {};
+      const open = [res.id, ...res.parts].filter((id) => wt[id]?.done).map((id) => tickOp(to, id, false));
+      if (open.length) commit(...open);
+      ui.undoMove = [g.id, res.id].map((id) => [id, before.find((x) => x.id === id) || null]);
+      toast(`${name}: moved to next week`, { label: 'Undo', act: 'move-undo' });
+      break;
+    }
+    case 'move-undo': {
+      const undo = ui.undoMove; ui.undoMove = null; document.querySelector('.toast')?.remove();
+      if (!undo) break;
+      commitPlan((p) => {
+        for (const [id, old] of undo) {
+          const i = p.goals.findIndex((x) => x.id === id);
+          if (i >= 0) p.goals.splice(i, 1, ...(old ? [structuredClone(old)] : [])); else if (old) p.goals.push(structuredClone(old));
+        }
+      });
+      toast('Back in this week');
       break;
     }
     case 'goal-drop': commitPlan((p) => { const g = findGoal(p, el.dataset.id); g.deleted = true; }); toast('Dropped'); break;

@@ -326,6 +326,71 @@ export function copyWeek(plan, from, to, newId, keepTask = () => true) {
   return out;
 }
 
+// Can what's left of a goal move to week `to`? Homework can't when it's due before that week
+// starts, or opens after it ends.
+export function canMove(plan, g, to) {
+  if (!g.taskId) return true;
+  const t = findTask(plan, g.taskId);
+  return !!t && dueBy(t) >= to && opensBy(t, to);
+}
+// The last day of week `to` a goal can go on: its due date for homework due that week.
+export const lastDay = (t, to) => (t && hasDue(t) ? Math.max(0, Math.min(6, daysBetween(to, t.due))) : 6);
+
+// Moves what's left of a goal to another week: the unticked days keep their weekday, time, note
+// and questions. Ticked days stay in the old week as done. For homework, days after the due date
+// go to the due date instead (without their time), and questions already done aren't carried.
+// If the goal is in the target week already, the two are joined, day by day.
+// A repeating goal has its own entry there, so what moves becomes a separate goal.
+// Returns { id, parts } (the target goal and the ids of its parts that got work), or null.
+export function moveGoal(plan, ticks, goalId, to, newId) {
+  const g = plan.goals.find((x) => x.id === goalId && !x.deleted);
+  const wt = ticks?.[g?.week];
+  if (!g || g.week === to || goalDone(wt, g) || !canMove(plan, g, to)) return null;
+  const task = findTask(plan, g.taskId);
+  const left = sortedParts(g).filter((p) => !isDone(wt, p.id));
+  const kept = g.parts.filter((p) => isDone(wt, p.id));
+
+  let t;
+  if (task) {
+    const id = taskGoalId(task.id, to);
+    t = plan.goals.find((x) => x.id === id);
+    if (!t) { t = { id, title: task.title, course: task.course, week: to, taskId: task.id, parts: [] }; plan.goals.push(t); }
+    if (t.deleted) { delete t.deleted; delete t.byHandIn; t.parts = []; }
+  } else {
+    t = plan.goals.find((x) => x.week === to && x.copiedFrom === g.id && !x.deleted);
+    if (!t) {
+      const title = repeatOf(plan, g) && !/ \(last week\)$/.test(g.title) ? `${g.title} (last week)` : g.title;
+      t = { id: newId(), title, course: g.course, week: to, parts: [] };
+      plan.goals.push(t);
+    }
+  }
+
+  const first = task ? firstDay(task, to) : 0;
+  const last = lastDay(task, to);
+  const tt = ticks?.[TASKS];
+  const got = [];
+  for (const p of left) {
+    const d = Math.min(last, Math.max(first, p.day));
+    const taken = new Set(t.parts.flatMap((x) => x.qs || []));
+    const qs = (p.qs || []).filter((q) => !taken.has(q) && !(task && tt?.[qKey(task, q)]?.done));
+    let x = t.parts.find((y) => y.day === d);
+    if (x) {
+      if (p.note && p.note !== x.note) x.note = x.note ? `${x.note} · ${p.note}`.slice(0, 120) : p.note;
+    } else {
+      x = { id: newId(), day: d, note: p.note || '', at: p.at, ...(d === p.day && hasTime(p) ? { start: p.start, mins: partMins(p) } : {}) };
+      t.parts.push(x);
+    }
+    if (qs.length) x.qs = [...(x.qs || []), ...qs].sort((a, b) => a - b);
+    got.push(x.id);
+  }
+
+  // Kept as deleted, not removed, when the week would otherwise add it again by itself.
+  if (kept.length) g.parts = kept;
+  else if (g.taskId || g.repeatId) { g.deleted = true; g.parts = []; }
+  else plan.goals = plan.goals.filter((x) => x !== g);
+  return { id: t.id, parts: [...new Set(got)] };
+}
+
 // Goals older than this many weeks are dropped from the saved plan.
 export const KEEP_WEEKS = 6;
 // Homework with no due date is kept while it's open; once handed in, until its last week is old.
