@@ -1,10 +1,10 @@
 // The Claude connector: an MCP server (Streamable HTTP, plain JSON replies, no sessions) with a
-// few tools to read the plan, tick things, add goals and put them on days. Changes go through the same
+// few tools to read the plan, tick things, add, move and remove goals, and change due dates. Changes go through the same
 // path as the app's own (`applyOps` in worker.js), and follow the same rules as its buttons.
 import {
   COURSES, DAY_NAMES, TASKS, MAX_QUESTIONS, nowLocal, addDays, weekOf, ensureWeek, weekGoals, dayParts, lateParts,
   unplacedGoals, goalDone, partDone, partNote, fullTitle, bareTitle, qKey, findTask, taskGoals, taskProgress, taskDone, openTasks,
-  hasDue, dueBy, dueLabel, notOpen, opensLabel, hasTime, partMins, fmtMin, fmtSpan, toMin, classMins, firstDay, diffPlan, dowOf,
+  hasDue, dueBy, dueLabel, notOpen, hasOpens, opensLabel, hasTime, partMins, fmtMin, fmtSpan, toMin, classMins, firstDay, diffPlan, dowOf,
 } from '../public/shared.js';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
@@ -207,12 +207,15 @@ async function putOnDay(ctx, { id, day }) {
 // A one-off goal on a date, without a time. A goal with the same name and course that's already
 // in that week stays on the day it's on, so calling this again can't add it twice or undo a move.
 const ADD_AHEAD = 56;
+const checkDate = (key, v) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(Date.parse(v)) || addDays(v, 0) !== v) throw new ToolError(`"${key}" must be a real date, like 2027-01-03.`);
+};
 const courseKey = (name) => Object.keys(COURSES).find((k) => COURSES[k].name === name) || '';
 async function addGoal(ctx, { title, course = '', date, note }) {
   const name = title.trim(); const text = note?.trim();
   if (!name || name.length > 120) throw new ToolError('"title" must have 1 to 120 characters.');
   if (text?.length > 120) throw new ToolError('"note" can have up to 120 characters.');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date)) || addDays(date, 0) !== date) throw new ToolError('"date" must be a real date, like 2027-01-03.');
+  checkDate('date', date);
   const s = await load(ctx.env, ctx.loadCore);
   const last = addDays(s.now.date, ADD_AHEAD);
   if (date < s.now.date || date > last) throw new ToolError(`"date" must be from ${s.now.date} to ${last}.`);
@@ -235,6 +238,48 @@ async function addGoal(ctx, { title, course = '', date, note }) {
     ...(partNote(part) ? { note: partNote(part) } : {}),
     ...(goal.parts.length > 1 ? { alsoOn: goal.parts.slice(1).map((p) => DAY_NAMES[p.day]) } : {}),
   };
+}
+
+// Takes a goal off a day or, on its last day, out of its week. As in the app, homework stays in
+// Homework, and an "Every week" goal only skips this week.
+async function removeGoal(ctx, { id }) {
+  const s = await load(ctx.env, ctx.loadCore);
+  const { g, p } = find(s, id, ADD_AHEAD / 7);
+  const plan = structuredClone(s.plan);
+  const goal = plan.goals.find((x) => x.id === g.id);
+  const left = p ? g.parts.filter((x) => x.id !== p.id) : [];
+  if (left.length) goal.parts = goal.parts.filter((x) => x.id !== p.id);
+  // Kept as deleted, or its week would add it again.
+  else if (g.taskId || g.repeatId) { goal.deleted = true; goal.parts = []; }
+  else plan.goals = plan.goals.filter((x) => x !== goal);
+  await send(ctx, [{ type: 'plan-patch', patch: diffPlan(s.plan, plan) }]);
+  return {
+    title: fullTitle(g), week: g.week, removed: left.length ? DAY_NAMES[p.day] : 'the whole goal',
+    ...(left.length ? { stillOn: left.map((x) => DAY_NAMES[x.day]) } : {}),
+    ...(g.taskId ? { homework: 'still in Homework' } : {}),
+    ...(g.repeatId && !left.length ? { repeats: 'skipped for that week only' } : {}),
+  };
+}
+
+async function setDueDate(ctx, { homework, due }) {
+  const s = await load(ctx.env, ctx.loadCore);
+  const t = findTask(s.plan, homework);
+  if (!t) throw new ToolError('No homework with that id. Read the plan again.');
+  const none = due === 'none';
+  if (!none) {
+    checkDate('due', due);
+    if (due < s.now.date) throw new ToolError(`"due" can’t be before today, ${s.now.date}.`);
+    if (hasOpens(t) && due < t.opens) throw new ToolError(`${fullTitle(t)} only ${opensLabel(t, s.now.date)}.`);
+  }
+  const before = t.due || '';
+  if (before !== (none ? '' : due)) {
+    const plan = structuredClone(s.plan);
+    const x = findTask(plan, t.id);
+    // The app offers the old date again when "No due date" is turned back off.
+    if (none) { x.dueWas = x.due; x.due = ''; } else { x.due = due; delete x.dueWas; }
+    await send(ctx, [{ type: 'plan-patch', patch: diffPlan(s.plan, plan) }]);
+  }
+  return { homework: t.id, title: fullTitle(t), was: before || 'none', due, dueText: dueLabel(none ? '' : due, s.now.date) };
 }
 
 // ---------- Tools ----------
@@ -279,6 +324,19 @@ const TOOLS = [
       note: { type: 'string', description: 'A short note shown with the goal, like "5 questions".' },
     }, ['title', 'date']),
   },
+  {
+    name: 'remove_goal', title: 'Remove a goal', annotations: { ...WRITE, destructiveHint: true, idempotentHint: false }, run: removeGoal,
+    description: 'Takes a goal off a day. If that’s its only day, or the id is from withoutADay, the goal leaves its week. Homework stays in Homework, with its questions, and an "Every week" goal comes back the week after.',
+    inputSchema: object({ id: { type: 'string', description: 'The goal’s id, from get_today, get_week or add_goal.' } }),
+  },
+  {
+    name: 'set_due_date', title: 'Change a due date', annotations: WRITE, run: setDueDate,
+    description: 'Changes when homework is due, or sets no due date.',
+    inputSchema: object({
+      homework: { type: 'string', description: 'The homework’s id, from its list in get_today or get_week.' },
+      due: { type: 'string', description: 'YYYY-MM-DD, today or later, or "none" for no due date.' },
+    }),
+  },
 ];
 
 function checkArgs(schema, args) {
@@ -299,7 +357,7 @@ async function call(ctx, method, params) {
     return {
       protocolVersion: VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : VERSIONS[0],
       capabilities: { tools: {} },
-      serverInfo: { name: 'study-planner', title: 'Study planner', version: '1.1.0' },
+      serverInfo: { name: 'study-planner', title: 'Study planner', version: '1.2.0' },
       instructions: 'The person’s own study planner. Weeks start on Sunday, times are Israel time. Read with get_today or get_week before changing anything, and use the ids they give.',
     };
   }
