@@ -439,6 +439,49 @@ export function fullTitle(x) {
   return stripCourse(x) === t ? `${c.name} ${t}` : x.title;
 }
 
+// ---------- Suggestions for adding ----------
+// "HW 8" -> { stem: 'HW', key: 'hw', sep: ' ', n: 8 }; null when the name doesn't end in a number.
+function numbered(x) {
+  const m = /^(.*?\D)(\d{1,3})$/.exec(squash(bareTitle(x)));
+  if (!m) return null;
+  const stem = m[1].trimEnd();
+  return stem ? { stem, key: stem.toLowerCase(), sep: m[1].slice(stem.length), n: +m[2] } : null;
+}
+// The names that come next in a course: after "HW 8" and "Wet 2", "HW 9" and "Wet 3".
+// Homework looks at past homework, goals at past goals. Most recent kind first.
+export function nextNames(plan, course, mode, max = 3) {
+  const list = mode === 'hw' ? (plan.tasks || []).map((t) => ({ x: t, when: t.created || t.due || '' }))
+    : (plan.goals || []).filter((g) => !g.taskId && !g.repeatId).map((g) => ({ x: g, when: g.week }));
+  const kinds = new Map();
+  for (const { x, when } of list) {
+    if (x.deleted || x.course !== course) continue;
+    const k = numbered(x);
+    if (!k) continue;
+    const was = kinds.get(k.key);
+    if (!was || k.n > was.n) kinds.set(k.key, { ...k, when: was && was.when > when ? was.when : when });
+    else if (when > was.when) was.when = when;
+  }
+  const out = [...kinds.values()].sort((a, b) => (a.when < b.when ? 1 : a.when > b.when ? -1 : b.n - a.n)).map((k) => `${k.stem}${k.sep}${k.n + 1}`);
+  // Nothing much to go on yet: plain names to start from.
+  for (const w of mode === 'hw' ? ['HW'] : ['Tutorial', 'Lecture']) if (out.length < (mode === 'hw' ? 1 : 2) && !kinds.has(w.toLowerCase())) out.push(w);
+  return out.slice(0, max);
+}
+// How many questions homework with this name probably has: as many as the last one of its kind.
+export function likelyQuestions(plan, course, title) {
+  const kind = numbered({ title, course })?.key ?? squash(bareTitle({ title, course })).toLowerCase();
+  let best = null;
+  for (const t of plan.tasks || []) {
+    const k = !t.deleted && t.course === course && numbered(t);
+    if (k && k.key === kind && (!best || k.n > best.n)) best = { n: k.n, q: t.questions || 0 };
+  }
+  return best ? best.q : 0;
+}
+// Questions 1 to n over a number of days, in order: 5 over 2 is [1,2,3] and [4,5].
+export function spreadQuestions(n, days) {
+  const per = Math.ceil((n || 0) / Math.max(1, days));
+  return Array.from({ length: days }, (_, i) => Array.from({ length: Math.max(0, Math.min(per, n - i * per)) }, (_, j) => i * per + j + 1));
+}
+
 // ---------- Homework with a due date ----------
 //   plan.tasks   { id, title, course, due: 'YYYY-MM-DD' or '' for no due date, questions: n (0 = no checklist), created, dueWas?, opens? }
 // `opens` ('YYYY-MM-DD', optional): homework published ahead but not open until that day. Until

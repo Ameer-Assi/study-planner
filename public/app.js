@@ -5,10 +5,10 @@ import {
   DAY_START, DAY_END, toMin, fmtMin, fmtSpan, classMins, partMins, hasTime,
   TASKS, taskGoalId, qKey, allTasks, findTask, taskDone, taskGoals, taskProgress, openTasks, dueLabel, tasksToPlan, taskWarnings,
   MAX_QUESTIONS, daysBetween, qsLabel, partNote, fullTitle, bareTitle, hasDue, dueBy, taskEnd, diffPlan, applyPatch,
-  hasOpens, notOpen, opensBy, firstDay, opensLabel,
+  hasOpens, notOpen, opensBy, firstDay, opensLabel, instanceId, nextNames, likelyQuestions, spreadQuestions,
 } from './shared.js';
 
-const VERSION = '3.2.1';
+const VERSION = '3.3.0';
 // Preview mode: runs without a server and keeps everything on this device.
 const DEMO = !!globalThis.PLANNER_DEMO;
 const PRE = DEMO ? 'spd-' : 'sp-';
@@ -28,8 +28,8 @@ const store = {
 };
 const ui = {
   view: 'today', which: null, sheet: null, confirm: null,
-  addTitle: '', addCourse: 'auto', addRepeat: false,
-  schedDay: null, classForm: null, scrollTarget: null, taskForm: null, doneOpen: false,
+  add: null, // the add sheet's form (see newAdd)
+  schedDay: null, classForm: null, scrollTarget: null, doneOpen: false,
   // Today shows a list or a timeline; Plan shows day cards or a week grid. Remembered per device.
   todayView: LS.get('sp-today-view', 'list'), planView: LS.get('sp-plan-view', 'list'), planDay: null, goalsOpen: false,
   looseOpen: LS.get('sp-grid-loose', true), behindOpen: false, classesOpen: false, earlierOpen: false,
@@ -388,38 +388,214 @@ function splitQuestions(p, goalId) {
   parts.forEach((x, i) => { x.qs = left.slice(i * per, (i + 1) * per); });
 }
 
-function addGoal() {
-  const input = document.getElementById('g-title');
-  const title = (input?.value || '').trim();
-  if (!title) { input?.focus(); return; }
-  const week = planWeek();
-  const course = ui.addCourse === 'auto' ? guessCourse(title) : ui.addCourse;
-  const repeat = ui.addRepeat;
-  ui.addTitle = ''; ui.addRepeat = false; ui.addCourse = 'auto';
-  input.value = ''; input.blur();
-  ui.sheet = null;
-  commitPlan((p) => {
-    if (repeat) p.repeats.push({ id: uid(), title, course, since: week, usual: [] });
-    else p.goals.push({ id: uid(), title, course, week, parts: [] });
-  });
-  toast(repeat ? 'Added. It comes back every week.' : 'Goal added. Drag it to a day.');
+// ---------- Adding ----------
+// One sheet for goals and homework, opened by the + button. Its form is ui.add:
+//   mode 'goal' | 'hw'; course: a key, '' for general, null for not picked yet; auto: still guessed from the name
+//   title, sug: the name came from a suggestion; due, noDue, later, opens, qs, qsSet: the count was picked by hand
+//   cal: which date the calendar is picking ('due' | 'opens' | ''), calAt: how many pages ahead it is
+//   week: the week the day buttons show; dates: { 'YYYY-MM-DD': { start?, mins? } }, the days it goes on
+const newAdd = (mode, week) => ({
+  mode, week, course: null, auto: true, title: '', sug: false, due: '', noDue: false, later: false, opens: '',
+  qs: 0, qsSet: false, cal: '', calAt: 0, dates: {}, repeat: false,
+});
+function openAdd() {
+  const { week, dow } = clock();
+  ui.add = newAdd(ui.view === 'homework' ? 'hw' : 'goal', ui.view === 'plan' ? planWeek() : dow === 6 ? addDays(week, 7) : week);
+  ui.sheet = { add: true }; ui.confirm = null;
+  document.querySelector('.toast')?.remove();
+  render();
+}
+// The homework as it would be saved, for the rules that work on homework.
+const addTask = (f) => ({ id: '', title: f.title.trim(), course: f.course || '', due: f.noDue ? '' : f.due, ...(f.later && f.opens ? { opens: f.opens } : {}) });
+// Can it go on this date? Not before today, before it opens or after it's due.
+function addCan(f, date) {
+  if (date < clock().today) return false;
+  if (f.mode !== 'hw') return true;
+  const t = addTask(f);
+  return date <= dueBy(t) && !notOpen(t, date);
+}
+const addDates = (f) => Object.keys(f.dates).filter((d) => addCan(f, d)).sort();
+// What's still missing, as the text of the add button, and what tapping it then does.
+function addMissing(f) {
+  if (!f.title.trim()) return { text: 'Name it first', field: 'title' };
+  if (f.mode !== 'hw') return null;
+  if (f.course == null) return { text: 'Pick a course', field: 'course' };
+  if (f.later && !f.opens) return { text: 'Pick the day it opens', field: 'opens' };
+  if (!f.noDue && !f.due) return { text: 'Pick a due date', field: 'due' };
+  return null;
+}
+// The question count of the last homework with the same kind of name, until one is picked by hand.
+function addGuessQs(f) { if (!f.qsSet) f.qs = f.title.trim() ? likelyQuestions(store.state.plan, f.course, f.title) : 0; }
+function addSetCourse(f, k) {
+  // A suggested name belongs to the course it was suggested for.
+  if (f.course !== k && f.sug) { f.title = ''; f.sug = false; }
+  f.course = k; f.auto = false;
+  addGuessQs(f);
+}
+// The last homework's days for this course, when some aren't picked yet.
+function addLayout(f) {
+  if (f.mode !== 'hw' || !f.course) return null;
+  const l = lastLayout(addTask(f), f.week);
+  return l && l.slots.some((x) => !f.dates[addDays(f.week, x.day)]) ? l : null;
 }
 
-// The sheet for a new goal: title, course and "Every week".
-function newGoalSheetHTML() {
-  const w = planWeek();
+function saveAdd(another) {
+  const f = ui.add; if (!f) return;
+  const miss = addMissing(f);
+  if (miss) {
+    if (miss.field === 'title') { document.getElementById('a-title')?.focus(); return; }
+    if (miss.field === 'course') { document.querySelector('.add-body').scrollTop = 0; toast('Pick its course, or Other'); return; }
+    f.cal = miss.field; f.calAt = 0; render(); return;
+  }
+  const title = f.title.trim().slice(0, 120);
+  const course = f.course || '';
+  const { today, week: thisWeek } = clock();
+  const dates = addDates(f);
+  const weeks = [...new Set(dates.map(weekOf))];
+  const hw = f.mode === 'hw';
+  const now = Date.now();
+  const split = hw ? spreadQuestions(f.qs, dates.length) : [];
+  const partsIn = (w) => dates.map((d, i) => ({ d, i })).filter((x) => weekOf(x.d) === w).map(({ d, i }) => ({
+    id: uid() + i, day: dowOf(d), note: '', at: now + i,
+    ...(f.dates[d].start != null ? { start: f.dates[d].start, ...(f.dates[d].mins ? { mins: f.dates[d].mins } : {}) } : {}),
+    ...(split[i]?.length ? { qs: split[i] } : {}),
+  }));
+  const task = hw ? {
+    id: uid(), title, course, due: f.noDue ? '' : f.due, questions: Math.max(0, Math.min(MAX_QUESTIONS, f.qs)), created: today,
+    ...(f.later && f.opens > today ? { opens: f.opens } : {}),
+  } : null;
+  const at = weeks[0] || f.week;
+
+  // The sheet closes (or starts over) first, so the update below draws the right screen.
+  document.activeElement?.blur();
+  if (another) ui.add = newAdd(f.mode, f.week); else { ui.add = null; ui.sheet = null; }
+  // On Plan, show the week it went into.
+  if (ui.view === 'plan' && !another && (!hw || dates.length)) ui.which = at === thisWeek ? 'this' : 'next';
+  commitPlan((p) => {
+    if (hw) {
+      (p.tasks ||= []).push(task);
+      for (const w of weeks) p.goals.push({ id: taskGoalId(task.id, w), title, course, week: w, taskId: task.id, parts: partsIn(w) });
+    } else if (f.repeat) {
+      const id = uid();
+      p.repeats.push({ id, title, course, since: at, usual: [...new Set(dates.filter((d) => weekOf(d) === at).map(dowOf))] });
+      for (const w of weeks) p.goals.push({ id: instanceId(id, w), title, course, week: w, repeatId: id, parts: partsIn(w) });
+    } else for (const w of weeks.length ? weeks : [at]) p.goals.push({ id: uid(), title, course, week: w, parts: partsIn(w) });
+  });
+
+  const name = fullTitle({ title, course });
+  const on = dates.length ? andList(dates.map((d) => short(dowOf(d)))) : '';
+  toast(on ? `${name} added: ${on}${!hw && f.repeat ? ', every week' : ''}`
+    : hw ? (hasOpens(task) ? `${name}: ${opensLabel(task, today)}. It joins that week’s goals then.` : `${name} added. It waits in Homework.`)
+      : f.repeat ? `${name} added. It comes back every week.` : `${name} added. ${ui.view === 'today' ? 'Put it on a day in Plan.' : 'Drag it to a day.'}`);
+  // Go where it landed when this screen doesn't show it. Today stays put.
+  if (!another && ui.view === 'plan' && hw && !on) location.hash = '#homework';
+  else if (!another && ui.view === 'homework' && !hw) { ui.which = at === thisWeek ? 'this' : 'next'; location.hash = '#plan'; }
+}
+
+const ICON_X = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+const FAB = '<button type="button" class="fab" data-act="add-open" aria-label="Add a goal or homework"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>';
+const dayDate = (d) => `${short(dowOf(d))} ${fmtShortDate(d)}`;
+const CAL_DAYS = 28;
+const addStyle = (k) => (COURSES[k] ? cstyle(k) : '--c:var(--muted)');
+
+function addCoursesHTML(f) {
+  const label = (k) => (COURSES[k].name.length <= 8 ? COURSES[k].name : COURSES[k].short);
+  return [...TRACKED, ''].map((k) => `<button type="button" class="add-c" style="${addStyle(k)}" data-act="add-course" data-k="${k}" aria-pressed="${f.course === k}"${k ? ` aria-label="${esc(COURSES[k].name)}"` : ''}><i></i>${k ? esc(label(k)) : 'Other'}</button>`).join('');
+}
+function addSugsHTML(f) {
+  if (f.cal || !f.course) return '';
+  const names = nextNames(store.state.plan, f.course, f.mode).filter((n) => n !== bareTitle({ title: f.title.trim(), course: f.course }));
+  return names.length ? `<span class="small muted">Next up</span>${names.map((n) => `<button type="button" class="add-pill" data-act="add-name" data-v="${esc(n)}">${esc(n)}</button>`).join('')}` : '';
+}
+function addCalHTML(f) {
+  const { today, week } = clock();
+  const from = addDays(week, f.calAt * CAL_DAYS);
+  const opens = f.cal === 'opens';
+  const open = openTasks(store.state.plan, tticks()).filter(hasDue);
+  const cell = (d) => {
+    const sel = d === (opens ? f.opens : f.due);
+    const off = opens ? d <= today || (!f.noDue && f.due && d > f.due) : d < today || (f.later && f.opens && d < f.opens);
+    const due = open.filter((t) => t.due === d);
+    return `<button type="button" class="cal-d${d === today ? ' today' : ''}" data-act="add-date" data-d="${d}" aria-pressed="${sel}"${off ? ' disabled' : ''} aria-label="${esc(dayDate(d))}${due.length ? `, ${esc(due.map(fullTitle).join(', '))} due` : ''}">${+d.slice(8)}<span>${due.slice(0, 4).map((t) => `<i style="${cstyle(t.course)}"></i>`).join('')}</span></button>`;
+  };
+  return `<div class="cal"><div class="cal-top"><button type="button" class="btn ghost" data-act="add-cal-page" data-by="-1" aria-label="Earlier weeks"${f.calAt ? '' : ' disabled'}>‹</button>
+      <b>${opens ? 'Opens' : 'Due'} · ${esc(fmtShortDate(from))} – ${esc(fmtShortDate(addDays(from, CAL_DAYS - 1)))}</b>
+      <button type="button" class="btn ghost" data-act="add-cal-page" data-by="1" aria-label="Later weeks">›</button></div>
+    <div class="cal-grid">${DAY_NAMES.map((n, i) => `<span class="cal-w">${short(i)}</span>`).join('')}${Array.from({ length: CAL_DAYS }, (_, i) => cell(addDays(from, i))).join('')}</div>
+    ${open.length ? '<p class="small muted">Dots are homework you already have due.</p>' : ''}</div>`;
+}
+function addDaysHTML(f) {
+  const { today, week } = clock();
+  const hw = f.mode === 'hw';
+  const dates = addDates(f);
+  const split = hw ? spreadQuestions(f.qs, dates.length) : [];
+  const l = addLayout(f);
+  const any = DAY_NAMES.some((_, i) => addCan(f, addDays(f.week, i)));
+  const hint = hw && f.later && f.opens > addDays(week, 13) ? `It opens ${fmtShortDate(f.opens)}, so it waits under Upcoming until then.`
+    : !any ? `No day left in ${weekName(f.week).toLowerCase()} ${hw && !f.noDue && f.due ? 'before it’s due' : 'to pick'}.`
+      : dates.length ? 'The time is optional.' : hw ? 'Skip this and it waits in Homework.' : 'Skip this and it waits in your goals list.';
+  return `<div class="add-days" style="${addStyle(f.course)}"><div class="row between"><span><b>${hw ? 'Work on it' : 'Days'}</b> <span class="small muted">optional</span></span>
+      <button type="button" class="add-week" data-act="add-week">${f.week === week ? 'This week' : 'Next week'} ⇄</button></div>
+    <div class="add-dg" role="group" aria-label="Days">${DAY_NAMES.map((n, i) => {
+      const d = addDays(f.week, i);
+      return `<button type="button" class="add-d${d === today ? ' today' : ''}" data-act="add-day" data-d="${d}" aria-pressed="${dates.includes(d)}"${addCan(f, d) ? '' : ' disabled'} aria-label="${n} ${esc(fmtShortDate(d))}"><span>${short(i)}</span><b>${+d.slice(8)}</b></button>`;
+    }).join('')}</div>
+    ${l ? `<button type="button" class="add-pill" data-act="add-last">Same as ${esc(bareTitle({ title: l.from, course: f.course }))}: ${esc(andList(l.slots.map((x) => short(x.day))))}</button>` : ''}
+    ${dates.map((d, i) => `<div class="add-row"><span><b>${esc(dayDate(d))}</b> <span class="muted small">${esc(qsLabel(split[i]))}</span></span>
+      <input type="time" id="at-${d}" data-act="add-time" data-d="${d}" aria-label="Start time on ${esc(dayDate(d))}" value="${f.dates[d].start != null ? esc(padTime(fmtMin(f.dates[d].start))) : ''}"></div>`).join('')}
+    <p class="small muted">${esc(hint)}</p></div>`;
+}
+// Everything under the name.
+function addRestHTML(f) {
+  const { today } = clock();
+  let h = '';
+  if (f.mode === 'hw') {
+    const n = f.due ? daysBetween(today, f.due) : 0;
+    const date = (k, val, text) => `<button type="button" class="add-date${val ? '' : ' none'}" data-act="add-cal" data-k="${k}" aria-expanded="${f.cal === k}" aria-label="${k === 'due' ? 'Due' : 'Opens'}: ${esc(text)}">${esc(text)}</button>`;
+    h += `<div class="add-hw"><div class="add-two">
+        <div class="field"><span>Due</span>${date('due', f.noDue || f.due, f.noDue ? 'No due date' : f.due ? `${dayDate(f.due)} · ${n ? plural(n, 'day') : 'today'}` : 'Pick a date')}</div>
+        <div class="field add-q"><span>Questions</span><div class="stepper"><button type="button" data-act="add-q" data-by="-1" aria-label="Fewer questions"${f.qs ? '' : ' disabled'}>−</button><b class="num" aria-live="polite">${f.qs || 'None'}</b><button type="button" data-act="add-q" data-by="1" aria-label="More questions"${f.qs < MAX_QUESTIONS ? '' : ' disabled'}>+</button></div></div></div>
+      ${f.later ? `<div class="field"><span>Opens</span>${date('opens', f.opens, f.opens ? dayDate(f.opens) : 'Pick a date')}</div>` : ''}
+      ${f.cal ? addCalHTML(f) : ''}
+      <div class="row"><button type="button" class="add-pill" data-act="add-nodue" aria-pressed="${f.noDue}">No due date</button><button type="button" class="add-pill" data-act="add-later" aria-pressed="${f.later}">Opens later</button></div></div>`;
+  }
+  if (!f.cal) h += addDaysHTML(f);
+  if (f.mode !== 'hw') h += `<label class="add-rep"><span><b>Every week</b><span class="small muted">Comes back each week, ready to place</span></span><input type="checkbox" class="check" id="a-rep" data-act="add-repeat"${f.repeat ? ' checked' : ''}></label>`;
+  return h;
+}
+function addFootHTML(f) {
+  const miss = addMissing(f);
+  return `<button type="button" class="btn" data-act="add-more">+ Another</button>
+    <button type="button" class="btn add-go${miss ? ' miss' : ' primary'}" data-act="add-save"><span>${esc(miss ? miss.text : `Add ${f.title.trim()}`)}</span></button>`;
+}
+function addSheetHTML() {
+  const f = ui.add;
+  if (!f) { ui.sheet = null; return ''; }
+  const hw = f.mode === 'hw';
   return `<div class="scrim" data-act="sheet-close"></div>
-  <section class="sheet" role="dialog" aria-modal="true" aria-label="Add a goal">
-    <div class="card-head"><p class="label">New goal · ${esc(weekName(w))}</p><button type="button" class="btn ghost" data-act="sheet-close">Cancel</button></div>
-    <label class="field"><span>Goal</span><input type="text" id="g-title" data-act="add-title" value="${esc(ui.addTitle)}" placeholder="Probability HW" enterkeyhint="done" autocomplete="off"></label>
-    <label class="field"><span>Course</span><select id="g-course" data-act="add-course">
-      <option value="auto"${ui.addCourse === 'auto' ? ' selected' : ''}>Guess from the name</option>
-      <option value=""${ui.addCourse === '' ? ' selected' : ''}>General</option>
-      ${TRACKED.map((k) => `<option value="${k}"${k === ui.addCourse ? ' selected' : ''}>${esc(COURSES[k].name)}</option>`).join('')}
-    </select></label>
-    <label class="toggle"><input type="checkbox" id="g-rec" data-act="add-repeat"${ui.addRepeat ? ' checked' : ''}> Every week</label>
-    <div class="row end"><button type="button" class="btn primary" data-act="goal-add">Add goal</button></div>
+  <section class="sheet add" role="dialog" aria-modal="true" aria-label="${hw ? 'Add homework' : 'Add a goal'}">
+    <div class="add-top"><div class="switch" role="group" aria-label="What to add">
+      <button type="button" data-act="add-mode" data-m="goal" aria-pressed="${!hw}">Goal</button>
+      <button type="button" data-act="add-mode" data-m="hw" aria-pressed="${hw}">Homework</button></div>
+      <button type="button" class="btn ghost" data-act="sheet-close" aria-label="Cancel">${ICON_X}</button></div>
+    <div class="add-body">
+      <div class="add-cs" role="group" aria-label="Course">${addCoursesHTML(f)}</div>
+      <div class="add-name"><input type="text" id="a-title" value="${esc(f.title)}" aria-label="Name" placeholder="${hw ? 'Name, like HW 9' : 'Name, like Tutorial 9'}" maxlength="120" enterkeyhint="done" autocomplete="off">
+        <div class="add-sugs">${addSugsHTML(f)}</div></div>
+      <div class="add-rest">${addRestHTML(f)}</div>
+    </div>
+    <div class="add-foot">${addFootHTML(f)}</div>
   </section>`;
+}
+// While the name is being typed the screen isn't rebuilt (the field would lose the keyboard),
+// so the parts that depend on it are updated around it.
+function addTyped(value) {
+  const f = ui.add; if (!f) return;
+  f.title = value; f.sug = false;
+  if (f.auto) f.course = guessCourse(value) || null;
+  addGuessQs(f);
+  const put = (sel, html) => { const el = document.querySelector(`.sheet.add ${sel}`); if (el) el.innerHTML = html; };
+  put('.add-cs', addCoursesHTML(f)); put('.add-sugs', addSugsHTML(f)); put('.add-rest', addRestHTML(f)); put('.add-foot', addFootHTML(f));
 }
 
 // The drag help, until it's dismissed on this device.
@@ -486,26 +662,6 @@ function handInBtn(t) {
   const parts = taskGoals(s.plan, t).flatMap((g) => g.parts.map((p) => partDone(s.ticks[g.week], g, p)));
   if (!(pr.of && !pr.left) && (!parts.length || !parts.every(Boolean))) return '';
   return `<button type="button" class="btn small-btn${hasDue(t) ? ' primary' : ''}" data-act="task-done" data-id="${esc(t.id)}">${hasDue(t) ? 'Handed in' : 'Finished'}</button>`;
-}
-
-function saveTask() {
-  const f = ui.taskForm; if (!f) return;
-  const title = String(f.title || '').trim().slice(0, 120);
-  if (!title) { f.err = 'Give it a name, like “Quantum HW2”.'; render(); document.getElementById('t-title')?.focus(); return; }
-  if (!f.noDue && !/^\d{4}-\d{2}-\d{2}$/.test(f.due || '')) { f.err = 'Pick the due date, or tick “No due date”.'; render(); return; }
-  const later = f.later && /^\d{4}-\d{2}-\d{2}$/.test(f.opens || '');
-  if (f.later && !later) { f.err = 'Pick the day it opens, or untick “Opens later”.'; render(); return; }
-  if (later && !f.noDue && f.opens > f.due) { f.err = 'It opens after its due date. Check the two dates.'; render(); return; }
-  const task = {
-    id: uid(), title, course: f.course === 'auto' ? guessCourse(title) : f.course, due: f.noDue ? '' : f.due,
-    questions: Math.max(0, Math.min(MAX_QUESTIONS, +f.questions || 0)), created: clock().today,
-    ...(later && f.opens > clock().today ? { opens: f.opens } : {}),
-  };
-  ui.taskForm = null; ui.sheet = null;
-  document.activeElement?.blur();
-  commitPlan((p) => { (p.tasks ||= []).push(task); });
-  toast(hasOpens(task) ? `${fullTitle(task)}: ${opensLabel(task, clock().today)}. It joins that week’s goals then.`
-    : `${fullTitle(task)}: ${hasDue(task) ? dueLabel(task.due, clock().today) : 'no due date'}. Add it to a week when you start.`);
 }
 
 // ---------- Rendering ----------
@@ -730,31 +886,6 @@ function moveHTML(g) {
     ${late.length ? `<p class="small muted">It’s due ${esc(on)}, so ${esc(andList(late.map((p) => DAY_NAMES[p.day])))} will go on ${DAY_NAMES[last]} instead.</p>` : ''}</div>`;
 }
 
-// The sheet for new homework.
-function newTaskSheetHTML() {
-  const f = ui.taskForm;
-  if (!f) { ui.sheet = null; return ''; }
-  return `<div class="scrim" data-act="task-cancel"></div>
-  <section class="sheet" role="dialog" aria-modal="true" aria-label="Add homework">
-    <div class="card-head"><p class="label">New homework</p><button type="button" class="btn ghost" data-act="task-cancel">Cancel</button></div>
-    <label class="field"><span>Homework</span><input type="text" id="t-title" data-act="tf" data-k="title" value="${esc(f.title)}" placeholder="Quantum HW2" enterkeyhint="done" autocomplete="off"></label>
-    <div class="row">
-      <label class="field"><span>Due</span>${f.noDue ? '<div class="nodue">No due date</div>' : `<input type="date" id="t-due" data-act="tf" data-k="due" value="${esc(f.due)}">`}</label>
-      <label class="field"><span>Questions</span><select id="t-q" data-act="tf" data-k="questions">${qOptions(+f.questions || 0)}</select></label>
-    </div>
-    <label class="toggle"><input type="checkbox" id="t-nodue" data-act="tf-nodue"${f.noDue ? ' checked' : ''}> No due date</label>
-    <label class="toggle"><input type="checkbox" id="t-later" data-act="tf-later"${f.later ? ' checked' : ''}> Opens later</label>
-    ${f.later ? `<label class="field"><span>Opens on</span><input type="date" id="t-opens" data-act="tf" data-k="opens" value="${esc(f.opens || '')}"></label>` : ''}
-    <label class="field"><span>Course</span><select id="t-course" data-act="tf" data-k="course">
-      <option value="auto"${f.course === 'auto' ? ' selected' : ''}>Guess from the name</option>
-      <option value=""${f.course === '' ? ' selected' : ''}>General</option>
-      ${TRACKED.map((k) => `<option value="${k}"${k === f.course ? ' selected' : ''}>${esc(COURSES[k].name)}</option>`).join('')}</select></label>
-    <p class="small muted">With a question count, you tick questions off as you go and the warnings know how far along you are.</p>
-    ${f.err ? `<p class="msg err">${esc(f.err)}</p>` : ''}
-    <div class="row end"><button type="button" class="btn primary" data-act="task-save">Add homework</button></div>
-  </section>`;
-}
-
 // On Today: homework due within two weeks, or needing attention. All of it is in the Homework tab.
 function dueSoonHTML() {
   const s = store.state;
@@ -780,9 +911,8 @@ function viewHomework() {
   const done = allTasks(s.plan).filter((t) => taskDone(tt, t)).sort((a, b) => (taskEnd(s.plan, a) < taskEnd(s.plan, b) ? 1 : -1));
   const warned = open.filter((t) => taskWarnings(s.plan, s.ticks, t, today).length).length;
   let h = headerHTML('Homework', open.length ? `${open.length} open${warned ? ` · ${warned} need${warned === 1 ? 's' : ''} attention` : ''}${upcoming.length ? ` · ${upcoming.length} upcoming` : ''}` : upcoming.length ? `Nothing open · ${upcoming.length} upcoming` : 'Nothing open');
-  h += '<div class="row"><button type="button" class="btn primary" data-act="task-new">+ Add homework</button></div>';
   h += open.length ? `<ul class="hwlist cards">${open.map(hwCardHTML).join('')}</ul>`
-    : upcoming.length ? '' : '<section class="card"><p class="small muted">Add homework when it’s published, with its due date. It stays here until you hand it in. Add it to each week you work on it, then put it on days in Plan.</p></section>';
+    : upcoming.length ? '' : '<section class="card"><p class="small muted">Tap + to add homework when it’s published, with its due date. It stays here until you hand it in. Add it to each week you work on it, then put it on days in Plan.</p></section>';
   if (upcoming.length) {
     h += `<div class="shelf-head"><h2>Upcoming</h2><span class="small muted">joins the week it opens</span></div>
       <ul class="hwlist cards">${upcoming.map(hwCardHTML).join('')}</ul>`;
@@ -1009,9 +1139,8 @@ function viewPlan() {
     <div class="card-head"><h2>Goals</h2><span class="small ${loose ? 'warn-text' : 'muted'}">${esc(headStatus)}</span></div>
     ${ordered.length ? `<ul class="goals">${ordered.map((g) => goalHTML(g, w, { drag: true })).join('')}</ul>` : ''}
     ${outside ? `<a class="hwlink" href="#homework"><span>${plural(outside, 'homework')} not in ${which === 'this' ? 'this' : 'next'} week</span><span class="hwlink-go">Homework ›</span></a>` : ''}
-    ${goals.length ? tipHTML(grid) : '<p class="small muted">Write what you want done this week, like “Probability HW”. Then put each goal on one or more days.</p>'}
+    ${goals.length ? tipHTML(grid) : '<p class="small muted">Tap + to add what you want done this week, and pick its days there or drag it to them later.</p>'}
     ${usual.length ? `<div class="row"><button type="button" class="btn" data-act="usual">Put ${usual.length === 1 ? 'the repeating goal' : `${usual.length} repeating goals`} on ${usual.length === 1 ? 'its' : 'their'} usual days</button></div>` : ''}
-    <div class="row"><button type="button" class="btn" data-act="goal-new">+ Add goal</button></div>
     ${grid ? '<div class="row end"><button type="button" class="btn ghost" data-act="goals-toggle">Hide goals</button></div>' : ''}
   </section>`;
 
@@ -1250,8 +1379,7 @@ function weekSpan(lists) {
 // The goal sheet: rename, pick days (more than one splits the goal), a note per day, repeat, delete.
 function sheetHTML() {
   if (!ui.sheet) return '';
-  if (ui.sheet.newGoal) return newGoalSheetHTML();
-  if (ui.sheet.newTask) return newTaskSheetHTML();
+  if (ui.sheet.add) return addSheetHTML();
   const s = store.state;
   if (ui.sheet.taskId) {
     const t = findTask(s.plan, ui.sheet.taskId);
@@ -1558,10 +1686,14 @@ function render() {
     return;
   }
   const views = { today: viewToday, plan: viewPlan, homework: viewHomework, settings: viewSettings, setup: viewSetup };
-  const sheetScroll = document.querySelector('.sheet')?.scrollTop || 0;
-  $app.innerHTML = (views[view] || viewToday)() + (view === 'setup' ? '' : sheetHTML());
+  // The add sheet scrolls between its fixed top and bottom; the others scroll as a whole.
+  const scroller = () => document.querySelector('.sheet .add-body') || document.querySelector('.sheet');
+  const sheetScroll = scroller()?.scrollTop || 0;
+  const fab = ['today', 'plan', 'homework'].includes(view);
+  $app.innerHTML = (views[view] || viewToday)() + (fab ? FAB : '') + (view === 'setup' ? '' : sheetHTML());
   document.body.classList.toggle('has-sheet', !!ui.sheet && view !== 'setup');
-  const sheet = document.querySelector('.sheet');
+  document.body.classList.toggle('has-fab', fab);
+  const sheet = scroller();
   if (sheet) sheet.scrollTop = sheetScroll;
 }
 $app.addEventListener('focusout', () => setTimeout(() => { if (ui.pendingRender) render(); }, 0));
@@ -1796,7 +1928,7 @@ document.addEventListener('click', async (e) => {
   // Buttons don't take focus on iPhone, so finish any field being edited first.
   const a = document.activeElement;
   const act = el.dataset.act;
-  if (a && a !== document.body && a.matches('input[type=text], input[type=time], input[type=date], textarea, select') && act !== 'goal-add' && act !== 'task-save') a.blur();
+  if (a && a !== document.body && a.matches('input[type=text], input[type=time], input[type=date], textarea, select')) a.blur();
   const s = store.state;
   const { dow, week } = clock();
 
@@ -1826,9 +1958,6 @@ document.addEventListener('click', async (e) => {
       break;
     case 'open-task': ui.sheet = { taskId: el.dataset.id }; ui.confirm = null; render(); break;
 
-    case 'task-new': ui.taskForm = { title: '', due: addDays(clock().today, 14), questions: 0, course: 'auto', err: null }; ui.sheet = { newTask: true }; ui.confirm = null; render(); document.getElementById('t-title')?.focus(); break;
-    case 'task-cancel': ui.taskForm = null; ui.sheet = null; render(); break;
-    case 'task-save': saveTask(); break;
     case 'task-open-now': {
       const id = el.dataset.id;
       commitPlan((p) => { const x = findTask(p, id); if (x) delete x.opens; });
@@ -1919,7 +2048,7 @@ document.addEventListener('click', async (e) => {
       toast('Homework deleted');
       break;
     }
-    case 'sheet-close': ui.sheet = null; ui.confirm = null; ui.taskForm = null; render(); break;
+    case 'sheet-close': ui.sheet = null; ui.confirm = null; ui.add = null; render(); break;
 
     case 'edit-classes': ui.schedDay = el.dataset.day != null ? +el.dataset.day : dow; ui.classForm = null; ui.scrollTarget = 'sched'; location.hash = '#options'; break;
     case 'sched-day': ui.schedDay = +el.dataset.day; ui.classForm = null; ui.confirm = null; render(); break;
@@ -1954,8 +2083,45 @@ document.addEventListener('click', async (e) => {
       break;
     }
 
-    case 'goal-add': addGoal(); break;
-    case 'goal-new': ui.sheet = { newGoal: true }; ui.confirm = null; render(); document.getElementById('g-title')?.focus(); break;
+    case 'add-open': openAdd(); break;
+    case 'add-save': saveAdd(false); break;
+    case 'add-more': saveAdd(true); break;
+    case 'add-mode': case 'add-course': case 'add-name': case 'add-cal': case 'add-cal-page': case 'add-date': case 'add-nodue':
+    case 'add-later': case 'add-q': case 'add-week': case 'add-day': case 'add-last': {
+      const f = ui.add; if (!f) break;
+      const d = el.dataset.d;
+      if (act === 'add-mode') {
+        if (f.mode === el.dataset.m) break;
+        f.mode = el.dataset.m; f.cal = '';
+        if (f.sug) { f.title = ''; f.sug = false; }
+        addGuessQs(f);
+      } else if (act === 'add-course') addSetCourse(f, el.dataset.k);
+      else if (act === 'add-name') {
+        f.title = el.dataset.v; f.sug = true; addGuessQs(f);
+        if (f.mode === 'hw' && !f.due && !f.noDue) { f.cal = 'due'; f.calAt = 0; }
+      } else if (act === 'add-cal') {
+        const k = el.dataset.k;
+        f.cal = f.cal === k ? '' : k;
+        if (k === 'due') f.noDue = false;
+        const at = f[k];
+        f.calAt = at ? Math.max(0, Math.floor(daysBetween(week, at) / CAL_DAYS)) : 0;
+      } else if (act === 'add-cal-page') f.calAt = Math.max(0, f.calAt + +el.dataset.by);
+      else if (act === 'add-date') {
+        f[f.cal] = d;
+        // Opens next week: that's the week to pick days in.
+        if (f.cal === 'opens' && weekOf(d) === addDays(week, 7)) f.week = weekOf(d);
+        f.cal = f.cal === 'opens' && !f.due && !f.noDue ? 'due' : '';
+      } else if (act === 'add-nodue') { f.noDue = !f.noDue; f.due = ''; if (f.cal === 'due') f.cal = ''; }
+      else if (act === 'add-later') { f.later = !f.later; f.opens = ''; f.cal = f.later ? 'opens' : f.cal === 'opens' ? '' : f.cal; f.calAt = 0; }
+      else if (act === 'add-q') { f.qs = Math.max(0, Math.min(MAX_QUESTIONS, f.qs + +el.dataset.by)); f.qsSet = true; }
+      else if (act === 'add-week') f.week = f.week === week ? addDays(week, 7) : week;
+      else if (act === 'add-day') { if (f.dates[d] && addCan(f, d)) delete f.dates[d]; else f.dates[d] = {}; }
+      else if (act === 'add-last') {
+        for (const x of addLayout(f)?.slots || []) f.dates[addDays(f.week, x.day)] ||= x.start != null ? { start: x.start, mins: x.mins } : {};
+      }
+      render();
+      break;
+    }
     case 'tip-hide': LS.set(PRE + 'tip-drag', true); render(); break;
     case 'earlier-toggle': ui.earlierOpen = !ui.earlierOpen; render(); break;
     case 'copy-week-go': {
@@ -2145,17 +2311,15 @@ document.addEventListener('change', (e) => {
     commit(...ops);
     if (el.checked && task && (askLeftQs(task) || (f?.p.qs?.length && maybeHandIn(task)))) return;
     if (el.checked && g && !was && goalDone(store.state.ticks[week], g)) toast(g.parts.length > 1 ? `${fullTitle(g)}: all ${g.parts.length} parts done` : `${fullTitle(g)}: done`);
-  } else if (act === 'add-course') {
-    ui.addCourse = el.value;
+  } else if (act === 'add-time') {
+    const x = ui.add?.dates[el.dataset.d]; const m = toMin(el.value);
+    if (!x) return;
+    if (Number.isFinite(m)) x.start = m; else { delete x.start; delete x.mins; }
   } else if (act === 'day-hours') {
     const d = +el.dataset.day; const v = el.value.trim().slice(0, 60);
     if (v === s.plan.days[d].hours) return;
     holdRender();
     commitPlan((p) => { p.days[d].hours = v; });
-  } else if (act === 'tf-later' && ui.taskForm) {
-    ui.taskForm.later = el.checked; ui.taskForm.err = null;
-    if (el.checked && !ui.taskForm.opens) ui.taskForm.opens = addDays(clock().today, 7);
-    render();
   } else if (act === 'task-opens') {
     const id = el.dataset.id; const t = findTask(s.plan, id);
     if (!t) return;
@@ -2170,9 +2334,6 @@ document.addEventListener('change', (e) => {
       p.goals = p.goals.filter((g) => !(g.taskId === id && !g.parts.length && g.week >= week && g.week !== weekOf(el.value)));
     });
     toast(el.value > clock().today ? `Now ${opensLabel({ opens: el.value }, clock().today)}` : 'Open now');
-  } else if (act === 'tf-nodue' && ui.taskForm) {
-    ui.taskForm.noDue = el.checked; ui.taskForm.err = null;
-    render();
   } else if (act === 'task-nodue') {
     const id = el.dataset.id; const t = findTask(s.plan, id);
     if (!t) return;
@@ -2181,7 +2342,7 @@ document.addEventListener('change', (e) => {
     commitPlan((p) => { const x = findTask(p, id); if (el.checked) { if (hasDue(x)) x.dueWas = x.due; x.due = ''; } else { x.due = back; delete x.dueWas; } });
     toast(el.checked ? 'No due date' : `Now ${dueLabel(back, clock().today)}`);
   } else if (act === 'add-repeat') {
-    ui.addRepeat = el.checked;
+    if (ui.add) ui.add.repeat = el.checked;
   } else if (act === 'goal-title' || act === 'goal-course') {
     const id = el.dataset.id; const g = findGoal(s.plan, id); if (!g) return;
     const key = act === 'goal-title' ? 'title' : 'course';
@@ -2265,24 +2426,21 @@ document.addEventListener('change', (e) => {
 
 document.addEventListener('input', (e) => {
   const el = e.target;
-  if (el.id === 'g-title') ui.addTitle = el.value;
-  else if (el.dataset?.act === 'tf' && ui.taskForm) { ui.taskForm[el.dataset.k] = el.value; ui.taskForm.err = null; }
+  if (el.id === 'a-title') addTyped(el.value);
   else if (el.dataset?.act === 'cf' && ui.classForm) {
     ui.classForm[el.dataset.k] = el.dataset.k === 'time' ? unpadTime(el.value) : el.value;
     if (el.dataset.k === 'course') { const lab = document.getElementById('c-label'); if (lab) lab.placeholder = defaultLabel(el.value); }
   }
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.isComposing && e.target.id === 'g-title') { e.preventDefault(); addGoal(); }
-  else if (e.key === 'Enter' && !e.isComposing && e.target.id === 't-title') { e.preventDefault(); e.target.blur(); }
-  else if (e.key === 'Enter' && e.target.matches?.('.sheet input[type=text]')) e.target.blur();
-  else if (e.key === 'Escape' && ui.sheet) { document.activeElement?.blur(); ui.sheet = null; ui.confirm = null; ui.taskForm = null; render(); }
+  if (e.key === 'Enter' && e.target.matches?.('.sheet input[type=text]')) e.target.blur();
+  else if (e.key === 'Escape' && ui.sheet) { document.activeElement?.blur(); ui.sheet = null; ui.confirm = null; ui.add = null; render(); }
 });
 
 function route() {
   const v = location.hash.replace('#', '').replace('options', 'settings');
   ui.view = ['today', 'plan', 'homework', 'settings', 'setup'].includes(v) ? v : 'today';
-  ui.confirm = null; ui.sheet = null; ui.planDay = null; ui.goalsOpen = false; ui.taskForm = null;
+  ui.confirm = null; ui.sheet = null; ui.planDay = null; ui.goalsOpen = false; ui.add = null;
   if (ui.view !== 'settings') ui.classForm = null;
   if (ui.view === 'settings' && !DEMO) refreshPushState().then(render);
   render();
