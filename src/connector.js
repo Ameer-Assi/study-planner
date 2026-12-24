@@ -85,16 +85,16 @@ function weekView(s, which) {
 const tick = (week, item, done) => ({ type: 'tick', week, item, done, effort: null });
 const qTicks = (t, qs, on) => (qs || []).filter((q) => q >= 1 && q <= Math.min(MAX_QUESTIONS, t.questions || 0)).map((q) => tick(TASKS, qKey(t, q), on));
 
-// A goal, or one of its days, by id. Only this week and next week.
-function find(s, id) {
-  for (const w of [s.week, addDays(s.week, 7)]) {
-    for (const g of weekGoals(s.plan, w)) {
+// A goal, or one of its days, by id. This week and next week, or further ahead with `weeks`.
+function find(s, id, weeks = 1) {
+  for (let i = 0; i <= weeks; i++) {
+    for (const g of weekGoals(s.plan, addDays(s.week, 7 * i))) {
       if (g.id === id) return { g, p: null };
       const p = g.parts.find((x) => x.id === id);
       if (p) return { g, p };
     }
   }
-  throw new ToolError('No goal with that id this week or next week. Read the plan again: ids change when goals are moved.');
+  throw new ToolError(`No goal with that id ${weeks > 1 ? 'in the coming weeks' : 'this week or next week'}. Read the plan again: ids change when goals are moved.`);
 }
 
 const uid = () => `u${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -169,7 +169,7 @@ async function setQuestionDone(ctx, { homework, question, done }) {
 
 async function putOnDay(ctx, { id, day }) {
   const s = await load(ctx.env, ctx.loadCore);
-  const { g, p } = find(s, id);
+  const { g, p } = find(s, id, ADD_AHEAD / 7); // as far ahead as add_goal puts them
   const d = DAY_NAMES.indexOf(day);
   const date = addDays(g.week, d);
   const task = findTask(s.plan, g.taskId);
@@ -188,7 +188,7 @@ async function putOnDay(ctx, { id, day }) {
     goal.parts.push({ id: partId, day: d, note: '', at: Date.now() });
   } else if (there) {
     // Already on that day: the two parts become one, done only if both were.
-    const wt = s.ticks[g.week];
+    const wt = s.ticks[g.week] || {}; // nothing is ticked further ahead than next week
     const to = goal.parts.find((x) => x.id === there.id);
     if (p.note && p.note !== to.note) to.note = to.note ? `${to.note} · ${p.note}`.slice(0, 120) : p.note;
     const qs = [...new Set([...(to.qs || []), ...(p.qs || [])])].sort((a, b) => a - b);
@@ -266,8 +266,8 @@ const TOOLS = [
   },
   {
     name: 'put_on_day', title: 'Put a goal on a day', annotations: WRITE, run: putOnDay,
-    description: 'Puts a goal on a day of its own week. An id from a day moves that part to the new day; an id from withoutADay places the goal. It can’t move a goal to another week.',
-    inputSchema: object({ id: { type: 'string', description: 'The goal’s id, from get_today or get_week.' }, day: { type: 'string', enum: DAY_NAMES } }),
+    description: 'Puts a goal on a day of its own week. An id from a day moves that part to the new day; an id from withoutADay places the goal; an id from add_goal works for later weeks too. It can’t move a goal to another week.',
+    inputSchema: object({ id: { type: 'string', description: 'The goal’s id, from get_today, get_week or add_goal.' }, day: { type: 'string', enum: DAY_NAMES } }),
   },
   {
     name: 'add_goal', title: 'Add a goal', annotations: WRITE, run: addGoal,
