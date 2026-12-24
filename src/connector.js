@@ -2,8 +2,8 @@
 // few tools to read the plan, tick things and put goals on days. Changes go through the same
 // path as the app's own (`applyOps` in worker.js), and follow the same rules as its buttons.
 import {
-  DAY_NAMES, TASKS, MAX_QUESTIONS, nowLocal, addDays, weekOf, ensureWeek, weekGoals, dayParts, lateParts,
-  unplacedGoals, goalDone, partDone, partNote, fullTitle, qKey, findTask, taskGoals, taskProgress, taskDone, openTasks,
+  COURSES, DAY_NAMES, TASKS, MAX_QUESTIONS, nowLocal, addDays, weekOf, ensureWeek, weekGoals, dayParts, lateParts,
+  unplacedGoals, goalDone, partDone, partNote, fullTitle, bareTitle, qKey, findTask, taskGoals, taskProgress, taskDone, openTasks,
   hasDue, dueBy, dueLabel, notOpen, opensLabel, hasTime, partMins, fmtMin, fmtSpan, toMin, classMins, firstDay, diffPlan,
 } from '../public/shared.js';
 
@@ -26,16 +26,18 @@ async function load(env, loadCore) {
   return { plan, ticks, week, now };
 }
 
+// The whole title, and the same in two parts as the app's lists show it: "Dry 2", "Data structures 1".
+const titles = (x) => ({ title: fullTitle(x), name: bareTitle(x), ...(COURSES[x.course] ? { course: COURSES[x.course].name } : {}) });
 const partOut = (s, week, { goal, part, n, of }) => ({
   id: part.id,
-  title: fullTitle(goal),
+  ...titles(goal),
   ...(partNote(part) ? { note: partNote(part) } : {}),
   ...(of > 1 ? { part: `${n} of ${of}` } : {}),
   ...(hasTime(part) ? { time: fmtSpan(part.start, part.start + partMins(part)) } : {}),
   day: DAY_NAMES[part.day],
   done: partDone(s.ticks[week], goal, part),
 });
-const goalOut = (g) => ({ id: g.id, title: fullTitle(g) });
+const goalOut = (g) => ({ id: g.id, ...titles(g) });
 const classesOut = (s, d) => [...(s.plan.days[d]?.classes || [])].sort((a, b) => toMin(a.time) - toMin(b.time))
   .map((c) => ({ title: c.label, start: fmtMin(toMin(c.time)), end: fmtMin(toMin(c.time) + classMins(c)) }));
 function homeworkOut(s) {
@@ -43,7 +45,7 @@ function homeworkOut(s) {
   return openTasks(s.plan, tt).map((t) => {
     const pr = taskProgress(tt, t);
     return {
-      id: t.id, title: fullTitle(t),
+      id: t.id, ...titles(t),
       ...(hasDue(t) ? { due: t.due } : {}), dueText: dueLabel(t.due, today),
       ...(notOpen(t, today) ? { opens: t.opens, opensText: opensLabel(t, today) } : {}),
       questions: pr.of, questionsDone: pr.done,
