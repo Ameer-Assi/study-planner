@@ -1,0 +1,294 @@
+// The Claude connector: an MCP server (Streamable HTTP, plain JSON replies, no sessions) with a
+// few tools to read the plan, tick things and put goals on days. Changes go through the same
+// path as the app's own (`applyOps` in worker.js), and follow the same rules as its buttons.
+import {
+  DAY_NAMES, TASKS, MAX_QUESTIONS, nowLocal, addDays, weekOf, ensureWeek, weekGoals, dayParts, lateParts,
+  unplacedGoals, goalDone, partDone, partNote, fullTitle, qKey, findTask, taskGoals, taskProgress, taskDone, openTasks,
+  hasDue, dueBy, dueLabel, notOpen, opensLabel, hasTime, partMins, fmtMin, fmtSpan, toMin, classMins, firstDay, diffPlan,
+} from '../public/shared.js';
+
+const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
+
+// Said back to Claude as the tool's error, so it can fix its call.
+class ToolError extends Error {}
+
+// ---------- Reading ----------
+// The plan with this week's and next week's repeating goals filled in, as the app shows it.
+async function load(env, loadCore) {
+  const { plan: { value } } = await loadCore(env.DB);
+  const now = nowLocal();
+  const week = weekOf(now.date);
+  const { results } = await env.DB.prepare('SELECT week, item, done, updated FROM ticks WHERE week IN (?, ?, ?)').bind(week, addDays(week, 7), TASKS).all();
+  const ticks = { [week]: {}, [addDays(week, 7)]: {}, [TASKS]: {} };
+  for (const r of results) ticks[r.week][r.item] = { done: r.done, updated: r.updated };
+  const plan = structuredClone(value);
+  ensureWeek(plan, week, ticks[TASKS]); ensureWeek(plan, addDays(week, 7), ticks[TASKS]);
+  return { plan, ticks, week, now };
+}
+
+const partOut = (s, week, { goal, part, n, of }) => ({
+  id: part.id,
+  title: fullTitle(goal),
+  ...(partNote(part) ? { note: partNote(part) } : {}),
+  ...(of > 1 ? { part: `${n} of ${of}` } : {}),
+  ...(hasTime(part) ? { time: fmtSpan(part.start, part.start + partMins(part)) } : {}),
+  day: DAY_NAMES[part.day],
+  done: partDone(s.ticks[week], goal, part),
+});
+const goalOut = (g) => ({ id: g.id, title: fullTitle(g) });
+const classesOut = (s, d) => [...(s.plan.days[d]?.classes || [])].sort((a, b) => toMin(a.time) - toMin(b.time))
+  .map((c) => ({ title: c.label, start: fmtMin(toMin(c.time)), end: fmtMin(toMin(c.time) + classMins(c)) }));
+function homeworkOut(s) {
+  const tt = s.ticks[TASKS]; const today = s.now.date;
+  return openTasks(s.plan, tt).map((t) => {
+    const pr = taskProgress(tt, t);
+    return {
+      id: t.id, title: fullTitle(t),
+      ...(hasDue(t) ? { due: t.due } : {}), dueText: dueLabel(t.due, today),
+      ...(notOpen(t, today) ? { opens: t.opens, opensText: opensLabel(t, today) } : {}),
+      questions: pr.of, questionsDone: pr.done,
+      questionsLeft: Array.from({ length: pr.of }, (_, i) => i + 1).filter((q) => !tt[qKey(t, q)]?.done),
+    };
+  });
+}
+
+function today(s) {
+  const { week, now: { date, dow } } = s;
+  const wt = s.ticks[week];
+  const goals = dayParts(s.plan, week, dow).map((x) => partOut(s, week, x));
+  return {
+    date, day: DAY_NAMES[dow],
+    goalsDone: goals.filter((g) => g.done).length, goalsTotal: goals.length, goals,
+    behind: lateParts(s.plan, wt, week, dow).map((x) => partOut(s, week, x)),
+    withoutADay: unplacedGoals(s.plan, wt, week).map(goalOut),
+    homework: homeworkOut(s),
+    classes: classesOut(s, dow),
+  };
+}
+
+function weekView(s, which) {
+  const week = which === 'next' ? addDays(s.week, 7) : s.week;
+  const wt = s.ticks[week];
+  const goals = weekGoals(s.plan, week);
+  return {
+    week: which === 'next' ? 'next' : 'this', starts: week, today: s.now.date,
+    goalsDone: goals.filter((g) => goalDone(wt, g)).length, goalsTotal: goals.length,
+    days: DAY_NAMES.map((day, d) => ({ day, date: addDays(week, d), goals: dayParts(s.plan, week, d).map((x) => partOut(s, week, x)), classes: classesOut(s, d) })),
+    withoutADay: unplacedGoals(s.plan, wt, week).map(goalOut),
+    homework: homeworkOut(s),
+  };
+}
+
+// ---------- Changing ----------
+const tick = (week, item, done) => ({ type: 'tick', week, item, done, effort: null });
+const qTicks = (t, qs, on) => (qs || []).filter((q) => q >= 1 && q <= Math.min(MAX_QUESTIONS, t.questions || 0)).map((q) => tick(TASKS, qKey(t, q), on));
+
+// A goal, or one of its days, by id. Only this week and next week.
+function find(s, id) {
+  for (const w of [s.week, addDays(s.week, 7)]) {
+    for (const g of weekGoals(s.plan, w)) {
+      if (g.id === id) return { g, p: null };
+      const p = g.parts.find((x) => x.id === id);
+      if (p) return { g, p };
+    }
+  }
+  throw new ToolError('No goal with that id this week or next week. Read the plan again: ids change when goals are moved.');
+}
+
+// Every op of one change gets the same time: that's how the app knows which questions were
+// ticked along with a day.
+const send = async (ctx, ops) => {
+  const updated = Date.now();
+  if (ops.length && !(await ctx.applyOps(ctx.env.DB, ops.map((op) => ({ ...op, updated })))).saved) throw new ToolError('The planner was busy saving another change. Try again.');
+};
+
+// Homework with no due date is finished once its last question is done, as in the app.
+// Later weeks' days are hidden, so "open again" in the app can bring them back.
+async function finishIfDone(ctx, taskId) {
+  const s = await load(ctx.env, ctx.loadCore);
+  const t = findTask(s.plan, taskId); const tt = s.ticks[TASKS];
+  if (!t || hasDue(t) || taskDone(tt, t)) return;
+  const pr = taskProgress(tt, t);
+  if (!pr.of || pr.left) return;
+  const ops = [tick(TASKS, t.id, true)];
+  for (const g of taskGoals(s.plan, t)) if (g.week === s.week && !goalDone(s.ticks[s.week], g)) ops.push(tick(g.week, g.id, true));
+  const plan = structuredClone(s.plan);
+  for (const g of plan.goals) if (g.taskId === t.id && g.week > s.week && !g.deleted) { g.deleted = true; g.byHandIn = true; }
+  const patch = diffPlan(s.plan, plan);
+  if (patch) ops.push({ type: 'plan-patch', patch });
+  await send(ctx, ops);
+}
+
+async function setGoalDone(ctx, { id, done }) {
+  const s = await load(ctx.env, ctx.loadCore);
+  const { g, p } = find(s, id);
+  const wt = s.ticks[g.week]; const tt = s.ticks[TASKS];
+  const task = findTask(s.plan, g.taskId);
+  const already = p ? partDone(wt, g, p) : goalDone(wt, g);
+  if (already !== done) {
+    const parts = p ? [p] : g.parts;
+    const ops = [];
+    if (done) {
+      ops.push(tick(g.week, id, true));
+      // A homework day's questions are ticked with it.
+      if (task) ops.push(...qTicks(task, parts.filter((x) => !wt[x.id]?.done).flatMap((x) => x.qs || []).filter((q) => !tt[qKey(task, q)]?.done), true));
+    } else {
+      // Marked done as a whole: unticking one day keeps the other days ticked.
+      if (p && wt[g.id]?.done) ops.push(tick(g.week, g.id, false), ...g.parts.filter((x) => x !== p).map((x) => tick(g.week, x.id, true)));
+      ops.push(tick(g.week, id, false));
+      if (!p) ops.push(...g.parts.filter((x) => wt[x.id]?.done).map((x) => tick(g.week, x.id, false)));
+      // Only the questions its tick ticked: ones ticked on their own stay done.
+      if (task) {
+        const with_ = (x) => { const at = [x.id, g.id].filter((k) => wt[k]?.done).map((k) => wt[k].updated); return (x.qs || []).filter((q) => { const r = tt[qKey(task, q)]; return r?.done && at.includes(r.updated); }); };
+        ops.push(...qTicks(task, parts.flatMap(with_), false));
+      }
+    }
+    await send(ctx, ops);
+    if (done && task) await finishIfDone(ctx, task.id);
+  }
+  return { id, title: fullTitle(g), ...(p ? { day: DAY_NAMES[p.day] } : {}), done };
+}
+
+async function setQuestionDone(ctx, { homework, question, done }) {
+  const s = await load(ctx.env, ctx.loadCore);
+  const t = findTask(s.plan, homework);
+  if (!t) throw new ToolError('No homework with that id. Read the plan again.');
+  const { of } = taskProgress(s.ticks[TASKS], t);
+  if (question < 1 || question > of) throw new ToolError(of ? `${fullTitle(t)} has questions 1 to ${of}.` : `${fullTitle(t)} has no question checklist.`);
+  if (!!s.ticks[TASKS][qKey(t, question)]?.done !== done) {
+    await send(ctx, [tick(TASKS, qKey(t, question), done)]);
+    if (done) await finishIfDone(ctx, t.id);
+  }
+  const pr = taskProgress((await load(ctx.env, ctx.loadCore)).ticks[TASKS], t);
+  return { homework: t.id, title: fullTitle(t), question, done, questionsDone: pr.done, questions: pr.of };
+}
+
+async function putOnDay(ctx, { id, day }) {
+  const s = await load(ctx.env, ctx.loadCore);
+  const { g, p } = find(s, id);
+  const d = DAY_NAMES.indexOf(day);
+  const date = addDays(g.week, d);
+  const task = findTask(s.plan, g.taskId);
+  if (task && d < firstDay(task, g.week)) throw new ToolError(`${fullTitle(task)} only ${opensLabel(task, s.now.date)}.`);
+  const out = { title: fullTitle(g), day, date, ...(task && date > dueBy(task) ? { warning: `That is after its due date, ${task.due}.` } : {}) };
+  if (p?.day === d) return { id: p.id, ...out };
+  const there = g.parts.find((x) => x.day === d);
+  if (there && !p) return { id: there.id, ...out };
+
+  const plan = structuredClone(s.plan);
+  const goal = plan.goals.find((x) => x.id === g.id);
+  const ops = [];
+  let partId = p?.id;
+  if (!p) {
+    partId = `u${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    goal.parts.push({ id: partId, day: d, note: '', at: Date.now() });
+  } else if (there) {
+    // Already on that day: the two parts become one, done only if both were.
+    const wt = s.ticks[g.week];
+    const to = goal.parts.find((x) => x.id === there.id);
+    if (p.note && p.note !== to.note) to.note = to.note ? `${to.note} · ${p.note}`.slice(0, 120) : p.note;
+    const qs = [...new Set([...(to.qs || []), ...(p.qs || [])])].sort((a, b) => a - b);
+    if (qs.length) to.qs = qs;
+    goal.parts = goal.parts.filter((x) => x.id !== p.id);
+    if (wt[there.id]?.done && !partDone(wt, g, p) && !wt[g.id]?.done) ops.push(tick(g.week, there.id, false));
+    partId = there.id;
+  } else {
+    const x = goal.parts.find((y) => y.id === p.id);
+    x.day = d; x.at = Date.now();
+  }
+  await send(ctx, [{ type: 'plan-patch', patch: diffPlan(s.plan, plan) }, ...ops]);
+  return { id: partId, ...out };
+}
+
+// ---------- Tools ----------
+const READ = { readOnlyHint: true, openWorldHint: false };
+const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+const object = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required, additionalProperties: false });
+
+const TOOLS = [
+  {
+    name: 'get_today', title: 'Today’s plan', annotations: READ, inputSchema: object({}),
+    description: 'Today in the study planner (Israel time): the goals on today with their ids, those behind from earlier this week, this week’s goals with no day yet, open homework with due dates and questions left, and today’s classes.',
+    run: async (ctx) => today(await load(ctx.env, ctx.loadCore)),
+  },
+  {
+    name: 'get_week', title: 'Week plan', annotations: READ,
+    description: 'A whole week in the study planner, Sunday to Saturday: each day’s goals (with ids) and classes, goals with no day yet, and open homework.',
+    inputSchema: object({ week: { type: 'string', enum: ['this', 'next'], description: 'Which week. Default: this.' } }, []),
+    run: async (ctx, a) => weekView(await load(ctx.env, ctx.loadCore), a.week),
+  },
+  {
+    name: 'set_goal_done', title: 'Tick a goal', annotations: WRITE, run: setGoalDone,
+    description: 'Ticks or unticks a goal. An id from a day ticks only that day’s part; an id from withoutADay ticks the whole goal. Homework questions planned for that day are ticked with it.',
+    inputSchema: object({ id: { type: 'string', description: 'The goal’s id, from get_today or get_week.' }, done: { type: 'boolean' } }),
+  },
+  {
+    name: 'set_question_done', title: 'Tick a homework question', annotations: WRITE, run: setQuestionDone,
+    description: 'Ticks or unticks one question of a homework.',
+    inputSchema: object({ homework: { type: 'string', description: 'The homework’s id, from get_today or get_week.' }, question: { type: 'integer', minimum: 1 }, done: { type: 'boolean' } }),
+  },
+  {
+    name: 'put_on_day', title: 'Put a goal on a day', annotations: WRITE, run: putOnDay,
+    description: 'Puts a goal on a day of its own week. An id from a day moves that part to the new day; an id from withoutADay places the goal. It can’t move a goal to another week.',
+    inputSchema: object({ id: { type: 'string', description: 'The goal’s id, from get_today or get_week.' }, day: { type: 'string', enum: DAY_NAMES } }),
+  },
+];
+
+function checkArgs(schema, args) {
+  for (const k of schema.required) if (args[k] === undefined) throw new ToolError(`"${k}" is missing.`);
+  for (const [k, v] of Object.entries(args)) {
+    const p = schema.properties[k];
+    if (!p) throw new ToolError(`There is no "${k}" here.`);
+    if (p.type === 'integer' ? !Number.isInteger(v) : typeof v !== p.type) throw new ToolError(`"${k}" must be ${p.type === 'integer' ? 'a whole number' : `a ${p.type}`}.`);
+    if (p.enum && !p.enum.includes(v)) throw new ToolError(`"${k}" must be one of: ${p.enum.join(', ')}.`);
+  }
+}
+
+// ---------- Protocol ----------
+class RpcError extends Error { constructor(code, message) { super(message); this.code = code; } }
+
+async function call(ctx, method, params) {
+  if (method === 'initialize') {
+    return {
+      protocolVersion: VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : VERSIONS[0],
+      capabilities: { tools: {} },
+      serverInfo: { name: 'study-planner', title: 'Study planner', version: '1.0.0' },
+      instructions: 'The person’s own study planner. Weeks start on Sunday, times are Israel time. Read with get_today or get_week before changing anything, and use the ids they give.',
+    };
+  }
+  if (method === 'ping') return {};
+  if (method === 'tools/list') return { tools: TOOLS.map(({ run, ...t }) => t) };
+  if (method === 'tools/call') {
+    const tool = TOOLS.find((t) => t.name === params?.name);
+    if (!tool) throw new RpcError(-32602, `Unknown tool: ${params?.name}`);
+    try {
+      const args = params.arguments ?? {};
+      checkArgs(tool.inputSchema, args);
+      const data = await tool.run(ctx, args);
+      return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
+    } catch (err) {
+      if (!(err instanceof ToolError)) { console.error(err); return { content: [{ type: 'text', text: 'The planner had a problem. Try again.' }], isError: true }; }
+      return { content: [{ type: 'text', text: err.message }], isError: true };
+    }
+  }
+  throw new RpcError(-32601, `Unknown method: ${method}`);
+}
+
+const reply = (data, status = 200) => new Response(data === null ? null : JSON.stringify(data), { status, headers: { 'Cache-Control': 'no-store', ...(data === null ? {} : { 'Content-Type': 'application/json' }) } });
+
+// `ctx`: { env, loadCore, applyOps }. The caller has checked the token already.
+export async function handleMcp(request, ctx) {
+  // No event stream and no sessions: every request is answered on its own.
+  if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
+  const body = await request.json().catch(() => undefined);
+  if (body === undefined) return reply({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Not JSON' } }, 400);
+  const out = [];
+  for (const m of Array.isArray(body) ? body.slice(0, 20) : [body]) {
+    if (!m || typeof m.method !== 'string') { out.push({ jsonrpc: '2.0', id: m?.id ?? null, error: { code: -32600, message: 'Not a request' } }); continue; }
+    if (m.id === undefined) continue; // a notification
+    try { out.push({ jsonrpc: '2.0', id: m.id, result: await call(ctx, m.method, m.params) }); }
+    catch (err) { out.push({ jsonrpc: '2.0', id: m.id, error: { code: err.code || -32603, message: err.code ? err.message : 'The planner had a problem' } }); }
+  }
+  if (!out.length) return reply(null, 202);
+  return reply(Array.isArray(body) ? out : out[0]);
+}

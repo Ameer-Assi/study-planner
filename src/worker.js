@@ -1,5 +1,7 @@
 // Study planner server: sync API on D1, plus scheduled reminders over Web Push.
 import { sendPush } from './push.js';
+import { OAUTH_SCHEMA, MCP_PATH, sameKey, discovery, handleOAuth, hasAccess, needsSignIn } from './oauth.js';
+import { handleMcp } from './connector.js';
 import {
   DEFAULT_PLAN, DEFAULT_SETTINGS, DAY_NAMES, migratePlan, renameCourses, ensureWeek, nowLocal, weekOf, addDays, dowOf,
   dayParts, lateParts, openToday, unplacedGoals, planningLeft, partLabel, fullTitle,
@@ -13,6 +15,7 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS subs (endpoint TEXT PRIMARY KEY, json TEXT NOT NULL, created INTEGER NOT NULL)',
   // The plan as it was before each change, so a bad save can be undone from Settings.
   'CREATE TABLE IF NOT EXISTS plan_history (saved INTEGER NOT NULL, json TEXT NOT NULL)',
+  OAUTH_SCHEMA,
 ];
 const KEEP_HISTORY = 60;
 // Changes within this long of the last kept version count as one round of edits, so a busy
@@ -30,12 +33,7 @@ const json = (data, status = 200) => new Response(JSON.stringify(data), {
 });
 
 function authorized(request, env) {
-  const got = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
-  const want = env.APP_KEY || '';
-  if (!want || got.length !== want.length) return false;
-  let diff = 0;
-  for (let i = 0; i < want.length; i++) diff |= got.charCodeAt(i) ^ want.charCodeAt(i);
-  return diff === 0;
+  return sameKey((request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, ''), env.APP_KEY);
 }
 
 async function getKV(db, key, fallback) {
@@ -102,12 +100,19 @@ function historyStmts(db, plan) {
 async function handleSync(request, env) {
   const body = await request.json().catch(() => null);
   if (!body || !Array.isArray(body.ops) || body.ops.length > 500) return json({ error: 'Bad request' }, 400);
-  const db = env.DB;
+  const res = await applyOps(env.DB, body.ops);
+  // Still busy after every retry: nothing is applied, and the phone keeps its changes and sends them again.
+  if (!res.saved) return json({ error: 'The plan was busy saving, try again' }, 503);
+  return json({ ok: true, applied: res.applied });
+}
+
+// Applies changes from the app or from the Claude connector.
+async function applyOps(db, ops) {
   const stmts = [];
   // Patches are applied in order to the stored plan, and it's written once. The write only
   // goes through if nobody saved the plan in between (another device syncing at the same
   // moment); otherwise it reads the plan again and reapplies the patches.
-  const patches = body.ops.filter((op) => op?.type === 'plan-patch' && op.patch && typeof op.patch === 'object' && isNum(op.updated));
+  const patches = ops.filter((op) => op?.type === 'plan-patch' && op.patch && typeof op.patch === 'object' && isNum(op.updated));
   let saved = !patches.length;
   for (let attempt = 0; patches.length && attempt < 10; attempt++) {
     const { plan: before } = await loadCore(db);
@@ -123,9 +128,8 @@ async function handleSync(request, env) {
     saved = true;
     break;
   }
-  // Still busy after every retry: nothing is applied, and the phone keeps its changes and sends them again.
-  if (!saved) return json({ error: 'The plan was busy saving, try again' }, 503);
-  for (const op of body.ops) {
+  if (!saved) return { saved: false, applied: 0 };
+  for (const op of ops) {
     if (!op || !isNum(op.updated)) continue;
     if (op.type === 'tick' && isStr(op.week, 40) && isStr(op.item, 80)) {
       const effort = op.effort === -1 || op.effort === 0 || op.effort === 1 ? op.effort : null;
@@ -155,7 +159,7 @@ async function handleSync(request, env) {
     await db.batch(stmts);
     await db.prepare(`DELETE FROM plan_history WHERE rowid NOT IN (SELECT rowid FROM plan_history ORDER BY rowid DESC LIMIT ${KEEP_HISTORY})`).run();
   }
-  return json({ ok: true, applied: stmts.length });
+  return { saved: true, applied: stmts.length };
 }
 
 async function handleSubscribe(request, env, remove) {
@@ -271,12 +275,28 @@ async function runSchedule(env, scheduledTime) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    const found = discovery(url);
+    if (found) return found;
     if (!url.pathname.startsWith('/api/')) return new Response('Not found', { status: 404 });
 
     if (url.pathname === '/api/health') {
       return json({ configured: !!env.APP_KEY, push: !!(env.VAPID_PUBLIC && env.VAPID_PRIVATE), database: !!env.DB });
     }
     if (!env.APP_KEY) return json({ error: 'APP_KEY is not set on the server yet' }, 503);
+
+    // The Claude connector has its own sign-in (see oauth.js).
+    if (url.pathname === MCP_PATH || url.pathname.startsWith('/api/oauth/')) {
+      try {
+        await ensureSchema(env.DB);
+        if (url.pathname !== MCP_PATH) return await handleOAuth(request, env, url);
+        if (!(await hasAccess(request, env))) return needsSignIn(url);
+        return await handleMcp(request, { env, loadCore, applyOps });
+      } catch (err) {
+        console.error(err);
+        return json({ error: 'server_error' }, 500);
+      }
+    }
+
     if (!authorized(request, env)) return json({ error: 'Wrong app key' }, 401);
 
     await ensureSchema(env.DB);

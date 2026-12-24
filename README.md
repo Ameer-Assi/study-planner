@@ -25,10 +25,16 @@ Runs free on Cloudflare: a Worker serves the app and the API, D1 stores your dat
 
 The database tables are created automatically on the first request.
 
+## Claude connector (optional)
+
+Lets Claude, and Home Screen widgets made with Claude, read the plan, tick goals and homework questions, and put goals on days. In Claude, add a custom connector with the address `https://<your worker>.workers.dev/api/mcp`, then type your `APP_KEY` on the page that opens. Claude gets its own tokens and never sees the key. To disconnect it, remove the connector in Claude; changing `APP_KEY` also signs it out.
+
 ## Files
 
 - `public/` — the app (plain HTML, CSS and JS; no build step). `shared.js` holds the plan format, the goal logic and the dates, and is also used by the server.
 - `src/worker.js` — API (`/api/state`, `/api/sync`, push subscribe), and the scheduled reminder job.
+- `src/connector.js` — the Claude connector's tools (MCP), at `/api/mcp`.
+- `src/oauth.js` — sign-in for the connector.
 - `src/push.js` — Web Push (VAPID + aes128gcm) with WebCrypto only.
 - `wrangler.jsonc` — Worker config: D1 binding, static assets, cron every 15 minutes.
 - `scripts/preview.mjs` — builds a single-file preview that runs without a server: `node scripts/preview.mjs preview.html`.
