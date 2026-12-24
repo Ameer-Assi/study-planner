@@ -13,6 +13,16 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
   <link rel="icon" href="/icons/icon-192.png">
+  <script>
+    // Light or dark picked in Settings, applied before anything is drawn (see setTheme in app.js).
+    try {
+      const t = JSON.parse(localStorage.getItem('sp-theme'));
+      if (t === 'light' || t === 'dark') {
+        document.documentElement.dataset.theme = t;
+        for (const m of document.querySelectorAll('meta[name="theme-color"]')) m.content = t === 'dark' ? '#16161c' : '#f6f6f8';
+      }
+    } catch {}
+  </script>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>

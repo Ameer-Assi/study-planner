@@ -241,14 +241,15 @@ export const sortedParts = (g) => [...g.parts].sort((a, b) => a.day - b.day);
 export const goalDone = (wt, g) => isDone(wt, g.id) || (g.parts.length > 0 && g.parts.every((p) => isDone(wt, p.id)));
 export const partDone = (wt, g, p) => isDone(wt, p.id) || isDone(wt, g.id);
 
-// Everything placed on one day, in the order it was put there.
+// Everything placed on one day: by time, then what has no time in the order it was put there.
 export function dayParts(plan, week, d) {
   const out = [];
   for (const goal of weekGoals(plan, week)) {
     const parts = sortedParts(goal);
     parts.forEach((part, i) => { if (part.day === d) out.push({ goal, part, n: i + 1, of: parts.length }); });
   }
-  return out.sort((a, b) => (a.part.at || 0) - (b.part.at || 0));
+  const start = (x) => (hasTime(x.part) ? x.part.start : Infinity);
+  return out.sort((a, b) => (start(a) === start(b) ? (a.part.at || 0) - (b.part.at || 0) : start(a) - start(b)));
 }
 
 // Unticked parts from earlier days of the week.
