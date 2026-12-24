@@ -26,8 +26,8 @@ async function load(env, loadCore) {
   return { plan, ticks, week, now };
 }
 
-// The whole title, and the same in two parts as the app's lists show it: "Dry 2", "Data structures 1".
-const titles = (x) => ({ title: fullTitle(x), name: bareTitle(x), ...(COURSES[x.course] ? { course: COURSES[x.course].name } : {}) });
+// The whole title, and the same in parts as the app shows it: "Dry 2", "Data structures 1", "DS1".
+const titles = (x) => ({ title: fullTitle(x), name: bareTitle(x), ...(COURSES[x.course] ? { course: COURSES[x.course].name, courseCode: COURSES[x.course].short } : {}) });
 const partOut = (s, week, { goal, part, n, of }) => ({
   id: part.id,
   ...titles(goal),
