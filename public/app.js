@@ -8,7 +8,7 @@ import {
   hasOpens, notOpen, opensBy, firstDay, opensLabel,
 } from './shared.js';
 
-const VERSION = '3.2.0';
+const VERSION = '3.2.1';
 // Preview mode: runs without a server and keeps everything on this device.
 const DEMO = !!globalThis.PLANNER_DEMO;
 const PRE = DEMO ? 'spd-' : 'sp-';
@@ -1422,7 +1422,10 @@ function viewSettings() {
       ${ui.msgs.sync && ui.sync !== 'ok' ? `<p class="msg err">${esc(ui.msgs.sync)}</p>` : ''}
       <div class="row">${ui.confirm === 'signout'
         ? '<button type="button" class="btn danger" data-act="signout">Sign out and clear this device</button><button type="button" class="btn ghost" data-act="cancel-confirm">Cancel</button>'
-        : '<button type="button" class="btn ghost" data-act="confirm" data-key="signout">Sign out</button>'}</div>`}
+        : '<button type="button" class="btn ghost" data-act="confirm" data-key="signout">Sign out</button>'}</div>
+      <div class="row"><button type="button" class="btn ghost" data-act="copy-key">Copy app key</button></div>
+      ${ui.keyShown ? `<div class="keybox"><code>${esc(store.key)}</code></div>` : ''}
+      <p class="small muted">You need the app key to connect another device or Claude. Anyone who has it can see and change your plan, so keep it in your password manager.</p>`}
       <p class="small muted">Version ${VERSION}.${DEMO ? '' : ' Your data lives in your Cloudflare database and syncs to every device with the app key.'}</p>
     </section>`;
 }
@@ -2082,7 +2085,7 @@ document.addEventListener('click', async (e) => {
     case 'signout':
       if (ui.push === 'on') await pushOff();
       for (const k of ['sp-key', 'sp-state', 'sp-outbox']) LS.del(k);
-      store.key = null; store.state = null; store.outbox = []; ui.confirm = null; location.hash = '#setup'; render();
+      store.key = null; store.state = null; store.outbox = []; ui.confirm = null; ui.keyShown = false; location.hash = '#setup'; render();
       break;
 
     case 'push-on': await pushOn(); break;
@@ -2093,6 +2096,12 @@ document.addEventListener('click', async (e) => {
       const val = el.dataset.val;
       try { await navigator.clipboard.writeText(val); toast('Copied'); }
       catch { const code = el.closest('.keybox').querySelector('code'); const r = document.createRange(); r.selectNodeContents(code); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); toast('Selected. Copy it from the menu.'); }
+      break;
+    }
+    // The key itself is only put on screen when copying isn't allowed.
+    case 'copy-key': {
+      try { await navigator.clipboard.writeText(store.key); toast('App key copied'); }
+      catch { ui.keyShown = true; render(); toast('Couldn’t copy it. Hold the key below to select it.'); }
       break;
     }
     case 'setup-gen': case 'setup-regen': {

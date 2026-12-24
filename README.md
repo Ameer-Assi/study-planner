@@ -27,7 +27,7 @@ The database tables are created automatically on the first request.
 
 ## Claude connector (optional)
 
-Lets Claude, and Home Screen widgets made with Claude, read the plan, tick goals and homework questions, and put goals on days. In Claude, add a custom connector with the address `https://<your worker>.workers.dev/api/mcp`, then type your `APP_KEY` on the page that opens. Claude gets its own tokens and never sees the key. To disconnect it, remove the connector in Claude; changing `APP_KEY` also signs it out.
+Lets Claude, and Home Screen widgets made with Claude, read the plan, tick goals and homework questions, and put goals on days. In Claude, add a custom connector with the address `https://<your worker>.workers.dev/api/mcp`, then type your `APP_KEY` on the page that opens (Settings → Copy app key, on a device that's already connected). Claude gets its own tokens and never sees the key. To disconnect it, remove the connector in Claude; changing `APP_KEY` also signs it out.
 
 ## Files
 
