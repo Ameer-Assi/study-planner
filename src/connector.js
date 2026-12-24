@@ -1,10 +1,10 @@
 // The Claude connector: an MCP server (Streamable HTTP, plain JSON replies, no sessions) with a
-// few tools to read the plan, tick things and put goals on days. Changes go through the same
+// few tools to read the plan, tick things, add goals and put them on days. Changes go through the same
 // path as the app's own (`applyOps` in worker.js), and follow the same rules as its buttons.
 import {
   COURSES, DAY_NAMES, TASKS, MAX_QUESTIONS, nowLocal, addDays, weekOf, ensureWeek, weekGoals, dayParts, lateParts,
   unplacedGoals, goalDone, partDone, partNote, fullTitle, bareTitle, qKey, findTask, taskGoals, taskProgress, taskDone, openTasks,
-  hasDue, dueBy, dueLabel, notOpen, opensLabel, hasTime, partMins, fmtMin, fmtSpan, toMin, classMins, firstDay, diffPlan,
+  hasDue, dueBy, dueLabel, notOpen, opensLabel, hasTime, partMins, fmtMin, fmtSpan, toMin, classMins, firstDay, diffPlan, dowOf,
 } from '../public/shared.js';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
@@ -97,6 +97,8 @@ function find(s, id) {
   throw new ToolError('No goal with that id this week or next week. Read the plan again: ids change when goals are moved.');
 }
 
+const uid = () => `u${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+
 // Every op of one change gets the same time: that's how the app knows which questions were
 // ticked along with a day.
 const send = async (ctx, ops) => {
@@ -182,7 +184,7 @@ async function putOnDay(ctx, { id, day }) {
   const ops = [];
   let partId = p?.id;
   if (!p) {
-    partId = `u${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    partId = uid();
     goal.parts.push({ id: partId, day: d, note: '', at: Date.now() });
   } else if (there) {
     // Already on that day: the two parts become one, done only if both were.
@@ -200,6 +202,39 @@ async function putOnDay(ctx, { id, day }) {
   }
   await send(ctx, [{ type: 'plan-patch', patch: diffPlan(s.plan, plan) }, ...ops]);
   return { id: partId, ...out };
+}
+
+// A one-off goal on a date, without a time. A goal with the same name and course that's already
+// in that week stays on the day it's on, so calling this again can't add it twice or undo a move.
+const ADD_AHEAD = 56;
+const courseKey = (name) => Object.keys(COURSES).find((k) => COURSES[k].name === name) || '';
+async function addGoal(ctx, { title, course = '', date, note }) {
+  const name = title.trim(); const text = note?.trim();
+  if (!name || name.length > 120) throw new ToolError('"title" must have 1 to 120 characters.');
+  if (text?.length > 120) throw new ToolError('"note" can have up to 120 characters.');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date)) || addDays(date, 0) !== date) throw new ToolError('"date" must be a real date, like 2027-01-03.');
+  const s = await load(ctx.env, ctx.loadCore);
+  const last = addDays(s.now.date, ADD_AHEAD);
+  if (date < s.now.date || date > last) throw new ToolError(`"date" must be from ${s.now.date} to ${last}.`);
+
+  const plan = structuredClone(s.plan);
+  const week = weekOf(date); const day = dowOf(date);
+  const made = { title: name, course: courseKey(course) };
+  const same = (g) => !g.taskId && g.course === made.course && fullTitle(g).toLowerCase() === fullTitle(made).toLowerCase();
+  let goal = weekGoals(plan, week).find(same);
+  const added = !goal;
+  if (added) { goal = { id: uid(), ...made, week, parts: [] }; plan.goals.push(goal); }
+  if (!goal.parts.length) goal.parts.push({ id: uid(), day, note: '', at: Date.now() });
+  // Split over several days, the note could belong to any of them: it's left alone.
+  const [part] = goal.parts;
+  if (text !== undefined && goal.parts.length === 1) part.note = text;
+  const patch = diffPlan(s.plan, plan);
+  if (patch) await send(ctx, [{ type: 'plan-patch', patch }]);
+  return {
+    id: part.id, title: fullTitle(goal), added, day: DAY_NAMES[part.day], date: addDays(week, part.day),
+    ...(partNote(part) ? { note: partNote(part) } : {}),
+    ...(goal.parts.length > 1 ? { alsoOn: goal.parts.slice(1).map((p) => DAY_NAMES[p.day]) } : {}),
+  };
 }
 
 // ---------- Tools ----------
@@ -234,6 +269,16 @@ const TOOLS = [
     description: 'Puts a goal on a day of its own week. An id from a day moves that part to the new day; an id from withoutADay places the goal. It can’t move a goal to another week.',
     inputSchema: object({ id: { type: 'string', description: 'The goal’s id, from get_today or get_week.' }, day: { type: 'string', enum: DAY_NAMES } }),
   },
+  {
+    name: 'add_goal', title: 'Add a goal', annotations: WRITE, run: addGoal,
+    description: 'Adds a goal on a date, with no time, up to 8 weeks ahead. If that week already has a goal with the same title and course, nothing is added and it stays on its day; only its note is updated, when one is given. The app shows this week and next week, so later ones appear when their week is next. Not for homework.',
+    inputSchema: object({
+      title: { type: 'string', description: 'Without the course, like "Tutorial 9".' },
+      course: { type: 'string', enum: Object.values(COURSES).map((c) => c.name), description: 'Leave out for a general goal.' },
+      date: { type: 'string', description: 'YYYY-MM-DD, today or later.' },
+      note: { type: 'string', description: 'A short note shown with the goal, like "5 questions".' },
+    }, ['title', 'date']),
+  },
 ];
 
 function checkArgs(schema, args) {
@@ -254,7 +299,7 @@ async function call(ctx, method, params) {
     return {
       protocolVersion: VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : VERSIONS[0],
       capabilities: { tools: {} },
-      serverInfo: { name: 'study-planner', title: 'Study planner', version: '1.0.0' },
+      serverInfo: { name: 'study-planner', title: 'Study planner', version: '1.1.0' },
       instructions: 'The person’s own study planner. Weeks start on Sunday, times are Israel time. Read with get_today or get_week before changing anything, and use the ids they give.',
     };
   }

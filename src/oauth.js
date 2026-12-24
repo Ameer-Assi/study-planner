@@ -130,7 +130,7 @@ function page(body, status = 200) {
 function signInPage(params, error) {
   return page(`<h1>Connect Claude to your study planner</h1>
     <p>Claude will be able to:</p>
-    <ul><li>see your goals, homework and classes</li><li>tick goals and homework questions</li><li>put goals on days, or move them</li></ul>
+    <ul><li>see your goals, homework and classes</li><li>tick goals and homework questions</li><li>add goals, put them on days, or move them</li></ul>
     <form method="post" action="/api/oauth/authorize">
       ${FIELDS.map((k) => (params.get(k) == null ? '' : `<input type="hidden" name="${k}" value="${esc(params.get(k))}">`)).join('')}
       <label for="key">Your app key</label>
