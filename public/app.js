@@ -8,7 +8,7 @@ import {
   hasOpens, notOpen, opensBy, firstDay, opensLabel, instanceId, nextNames, likelyQuestions, spreadQuestions,
 } from './shared.js';
 
-const VERSION = '3.4.1';
+const VERSION = '3.4.2';
 // Preview mode: runs without a server and keeps everything on this device.
 const DEMO = !!globalThis.PLANNER_DEMO;
 const PRE = DEMO ? 'spd-' : 'sp-';
@@ -1417,15 +1417,18 @@ function viewPlan() {
 // opened from the week grid) or the whole week side by side.
 const SNAP = 15;                 // dragging and resizing move in quarter hours
 const PM_DAY = 56 / 60;          // pixels per minute in a day's timeline
-const PM_WEEK = 40 / 60;         // and in the week grid
+const PM_WEEK = 55 / 60;         // and in the week grid: an hour holds the code and three lines
 const codeOf = (g) => COURSES[g.course]?.short || g.title.trim().slice(0, 4);
 // Course code on the first line, what the goal is (and its questions) under it.
 // Class kinds are shortened so they fit a phone-width column: "lecture" -> "Lec".
 const CLASS_ABBR = { lecture: 'Lec', lectures: 'Lec', tutorial: 'Tut', tutorials: 'Tut', session: 'Sess', recitation: 'Rec', workshop: 'Wksp', laboratory: 'Lab', lab: 'Lab', seminar: 'Sem', exam: 'Exam', quiz: 'Quiz', homework: 'HW', assignment: 'HW' };
 const abbr = (t) => t.replace(/[A-Za-z]+/g, (w) => CLASS_ABBR[w.toLowerCase()] || w);
-function gridLabel(g, p, isClass) {
-  const name = abbr(isClass ? bareTitle(g) : nameOf(g, p).main);
-  return `${COURSES[g.course] ? `<span class="ev-code">${esc(codeOf(g))}</span>` : ''}<span class="ev-name">${esc(name)}</span>`;
+// `room` is how many lines fit in the box, so a name is never cut through the middle of a line.
+function gridLabel(g, p, room, isClass) {
+  const name = abbr(isClass ? bareTitle(g) : nameOf(g, p).main).replaceAll(' · ', ' ·\u00a0');
+  const code = COURSES[g.course] ? `<span class="ev-code">${esc(codeOf(g))}</span>` : '';
+  const lines = room - (code ? 1 : 0);
+  return `${code}${lines > 0 || !code ? `<span class="ev-name" style="--lines:${Math.max(1, lines)}">${esc(name)}</span>` : ''}`;
 }
 const cvar = (k) => (COURSES[k] ? `var(--${k})` : 'var(--any)');
 
@@ -1478,11 +1481,12 @@ function colHTML(week, d, ev, t0, t1, pm, mini) {
   let h = '';
   for (const e of ev) {
     const pos = `top:${((e.a - t0) * pm).toFixed(1)}px;--h:${((e.b - e.a) * pm).toFixed(1)}px;left:${(e.lane / e.of * 100).toFixed(2)}%;--w:${(100 / e.of).toFixed(2)}%`;
+    const room = Math.floor(((e.b - e.a) * pm - 7) / 12);
     const size = `${e.b - e.a < 45 ? ' short' : ''}${e.of > 1 ? ' narrow' : ''}`;
     if (e.kind === 'class') {
       const c = e.c;
       h += mini
-        ? `<div class="ev cls mini${e.of > 1 ? ' narrow' : ''}" style="${pos};--c:${cvar(c.course)}" aria-label="${esc(c.label)}, ${fmtSpan(e.a, e.end)}">${gridLabel({ title: c.label, course: c.course }, null, true)}</div>`
+        ? `<div class="ev cls mini${e.of > 1 ? ' narrow' : ''}" style="${pos};--c:${cvar(c.course)}" aria-label="${esc(c.label)}, ${fmtSpan(e.a, e.end)}">${gridLabel({ title: c.label, course: c.course }, null, room, true)}</div>`
         : `<div class="ev cls${size}${(e.b - e.a) * pm >= 84 ? ' tall' : ''}" style="${pos};--c:${cvar(c.course)}"><span class="ev-t">${esc(c.label)}</span><span class="ev-h">${fmtSpan(e.a, e.end)}</span></div>`;
       continue;
     }
@@ -1491,7 +1495,7 @@ function colHTML(week, d, ev, t0, t1, pm, mini) {
     const said = `${esc(fullTitle(g))}, ${DAY_NAMES[d]} ${fmtSpan(e.a, e.end)}${e.done ? ', done' : e.late ? ', late' : ''}`;
     if (mini) {
       h += `<div class="ev goal mini${state}${e.of > 1 ? ' narrow' : ''}" data-drag="part" data-id="${esc(p.id)}" style="${pos};--c:${cvar(g.course)}">
-        <button type="button" class="ev-body" data-act="open-goal" data-id="${esc(g.id)}" data-part="${esc(p.id)}" aria-label="${said}">${e.done ? ICON_TICK : ''}${gridLabel(g, p)}${e.late ? '<span class="ev-late">late</span>' : ''}</button></div>`;
+        <button type="button" class="ev-body" data-act="open-goal" data-id="${esc(g.id)}" data-part="${esc(p.id)}" aria-label="${said}">${e.done ? ICON_TICK : ''}${gridLabel(g, p, room - (e.late ? 1 : 0))}${e.late ? '<span class="ev-late">late</span>' : ''}</button></div>`;
       continue;
     }
     const nm = nameOf(g, p);
