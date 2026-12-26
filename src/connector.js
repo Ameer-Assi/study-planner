@@ -1,10 +1,11 @@
 // The Claude connector: an MCP server (Streamable HTTP, plain JSON replies, no sessions) with a
-// few tools to read the plan, tick things, add, move and remove goals, and change due dates. Changes go through the same
-// path as the app's own (`applyOps` in worker.js), and follow the same rules as its buttons.
+// few tools to read the plan, tick things, add, move and remove goals, put homework on days, and
+// change due dates. Changes go through the same path as the app's own (`applyOps` in worker.js),
+// and follow the same rules as its buttons.
 import {
   COURSES, DAY_NAMES, TASKS, MAX_QUESTIONS, nowLocal, addDays, weekOf, ensureWeek, weekGoals, dayParts, lateParts,
   unplacedGoals, goalDone, partDone, partNote, fullTitle, bareTitle, qKey, findTask, taskGoals, taskProgress, taskDone, openTasks,
-  hasDue, dueBy, dueLabel, notOpen, hasOpens, opensLabel, hasTime, partMins, fmtMin, fmtSpan, toMin, classMins, firstDay, diffPlan, dowOf,
+  hasDue, dueBy, dueLabel, notOpen, taskGoalId, hasOpens, opensLabel, hasTime, partMins, fmtMin, fmtSpan, toMin, classMins, firstDay, diffPlan, dowOf,
 } from '../public/shared.js';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
@@ -240,6 +241,46 @@ async function addGoal(ctx, { title, course = '', date, note }) {
   };
 }
 
+// Homework on a date, as when it's dropped on a day in the app: it joins that week if it isn't in
+// it yet. Its questions go to that day only, so other days from today on that aren't ticked lose them.
+async function putHomework(ctx, { homework, date, questions }) {
+  checkDate('date', date);
+  const s = await load(ctx.env, ctx.loadCore);
+  const t = findTask(s.plan, homework);
+  if (!t) throw new ToolError('No homework with that id. Read the plan again.');
+  const last = addDays(s.now.date, ADD_AHEAD);
+  if (date < s.now.date || date > last) throw new ToolError(`"date" must be from ${s.now.date} to ${last}.`);
+  if (taskDone(s.ticks[TASKS], t)) throw new ToolError(`${fullTitle(t)} is already handed in.`);
+  if (notOpen(t, date)) throw new ToolError(`${fullTitle(t)} only ${opensLabel(t, s.now.date)}.`);
+  const { of } = taskProgress(s.ticks[TASKS], t);
+  const qs = questions && [...new Set(questions)].sort((a, b) => a - b);
+  if (qs?.some((q) => q < 1 || q > of)) throw new ToolError(of ? `${fullTitle(t)} has questions 1 to ${of}.` : `${fullTitle(t)} has no question checklist.`);
+
+  const plan = structuredClone(s.plan);
+  const week = weekOf(date); const day = dowOf(date); const id = taskGoalId(t.id, week);
+  let goal = plan.goals.find((g) => g.id === id);
+  if (!goal) { goal = { id, title: t.title, course: t.course, week, taskId: t.id, parts: [] }; plan.goals.push(goal); }
+  delete goal.deleted; delete goal.byHandIn;
+  let part = goal.parts.find((x) => x.day === day);
+  if (!part) { part = { id: uid(), day, note: '', at: Date.now() }; goal.parts.push(part); }
+  if (qs) {
+    for (const g of taskGoals(plan, t)) {
+      for (const x of g.parts) {
+        if (x === part || !x.qs || addDays(g.week, x.day) < s.now.date || partDone(s.ticks[g.week], g, x)) continue;
+        x.qs = x.qs.filter((q) => !qs.includes(q));
+        if (!x.qs.length) delete x.qs;
+      }
+    }
+    if (qs.length) part.qs = qs; else delete part.qs;
+  }
+  const patch = diffPlan(s.plan, plan);
+  if (patch) await send(ctx, [{ type: 'plan-patch', patch }]);
+  return {
+    id: part.id, title: fullTitle(t), day: DAY_NAMES[day], date, ...(partNote(part) ? { note: partNote(part) } : {}),
+    ...(date > dueBy(t) ? { warning: `That is after its due date, ${t.due}.` } : {}),
+  };
+}
+
 // Takes a goal off a day or, on its last day, out of its week. As in the app, homework stays in
 // Homework, and an "Every week" goal only skips this week.
 async function removeGoal(ctx, { id }) {
@@ -316,7 +357,7 @@ const TOOLS = [
   },
   {
     name: 'add_goal', title: 'Add a goal', annotations: WRITE, run: addGoal,
-    description: 'Adds a goal on a date, with no time, up to 8 weeks ahead. If that week already has a goal with the same title and course, nothing is added and it stays on its day; only its note is updated, when one is given. The app shows this week and next week, so later ones appear when their week is next. Not for homework.',
+    description: 'Adds a goal on a date, with no time, up to 8 weeks ahead. If that week already has a goal with the same title and course, nothing is added and it stays on its day; only its note is updated, when one is given. The app shows this week and next week, so later ones appear when their week is next. Not for homework: use put_homework.',
     inputSchema: object({
       title: { type: 'string', description: 'Without the course, like "Tutorial 9".' },
       course: { type: 'string', enum: Object.values(COURSES).map((c) => c.name), description: 'Leave out for a general goal.' },
@@ -325,9 +366,18 @@ const TOOLS = [
     }, ['title', 'date']),
   },
   {
+    name: 'put_homework', title: 'Put homework on a day', annotations: WRITE, run: putHomework,
+    description: 'Puts homework on a date, with no time, up to 8 weeks ahead, with the questions to do that day. Call it once for each day to split homework over several days. Those questions leave the homework’s other days that aren’t ticked yet. To take it off a day, use remove_goal with the id this returns.',
+    inputSchema: object({
+      homework: { type: 'string', description: 'The homework’s id, from its list in get_today or get_week.' },
+      date: { type: 'string', description: 'YYYY-MM-DD, today or later.' },
+      questions: { type: 'array', items: { type: 'integer', minimum: 1 }, description: 'The questions for that day, like [2, 3]. Leave out to keep the day’s questions as they are.' },
+    }, ['homework', 'date']),
+  },
+  {
     name: 'remove_goal', title: 'Remove a goal', annotations: { ...WRITE, destructiveHint: true, idempotentHint: false }, run: removeGoal,
     description: 'Takes a goal off a day. If that’s its only day, or the id is from withoutADay, the goal leaves its week. Homework stays in Homework, with its questions, and an "Every week" goal comes back the week after.',
-    inputSchema: object({ id: { type: 'string', description: 'The goal’s id, from get_today, get_week or add_goal.' } }),
+    inputSchema: object({ id: { type: 'string', description: 'The goal’s id, from get_today, get_week, add_goal or put_homework.' } }),
   },
   {
     name: 'set_due_date', title: 'Change a due date', annotations: WRITE, run: setDueDate,
@@ -344,6 +394,10 @@ function checkArgs(schema, args) {
   for (const [k, v] of Object.entries(args)) {
     const p = schema.properties[k];
     if (!p) throw new ToolError(`There is no "${k}" here.`);
+    if (p.type === 'array') {
+      if (!Array.isArray(v) || !v.every(Number.isInteger)) throw new ToolError(`"${k}" must be a list of whole numbers.`);
+      continue;
+    }
     if (p.type === 'integer' ? !Number.isInteger(v) : typeof v !== p.type) throw new ToolError(`"${k}" must be ${p.type === 'integer' ? 'a whole number' : `a ${p.type}`}.`);
     if (p.enum && !p.enum.includes(v)) throw new ToolError(`"${k}" must be one of: ${p.enum.join(', ')}.`);
   }
@@ -357,7 +411,7 @@ async function call(ctx, method, params) {
     return {
       protocolVersion: VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : VERSIONS[0],
       capabilities: { tools: {} },
-      serverInfo: { name: 'study-planner', title: 'Study planner', version: '1.2.0' },
+      serverInfo: { name: 'study-planner', title: 'Study planner', version: '1.3.0' },
       instructions: 'The person’s own study planner. Weeks start on Sunday, times are Israel time. Read with get_today or get_week before changing anything, and use the ids they give.',
     };
   }
