@@ -8,7 +8,7 @@ import {
   hasOpens, notOpen, opensBy, firstDay, opensLabel, instanceId, nextNames, likelyQuestions, spreadQuestions,
 } from './shared.js';
 
-const VERSION = '3.4.2';
+const VERSION = '3.4.3';
 // Preview mode: runs without a server and keeps everything on this device.
 const DEMO = !!globalThis.PLANNER_DEMO;
 const PRE = DEMO ? 'spd-' : 'sp-';
@@ -1462,11 +1462,14 @@ function dayEvents(week, d) {
   return ev;
 }
 
-// A day's hours: 8:00 to 20:00, stretched to fit anything outside that, to the hour.
+// The timetable ends at 21:30, or on the hour after anything that runs later.
+const endOf = (b) => (b <= DAY_END ? DAY_END : Math.min(1440, Math.ceil(b / 60) * 60));
+
+// A day's hours: 8:00 to 21:30, stretched to fit anything outside that.
 function spanOf(lists) {
   let a = DAY_START, b = DAY_END;
   for (const ev of lists) for (const e of ev) { a = Math.min(a, e.a); b = Math.max(b, e.b); }
-  return [Math.floor(a / 60) * 60, Math.min(1440, Math.ceil(b / 60) * 60)];
+  return [Math.floor(a / 60) * 60, endOf(b)];
 }
 
 const gutterHTML = (t0, t1, pm) => {
@@ -1587,12 +1590,12 @@ function weekGridHTML(w) {
     <p class="legend" aria-hidden="true"><span><i class="lg-class"></i>Class</span><span><i class="lg-goal"></i>Goal</span><span><i class="lg-done"></i>Done</span><span><i class="lg-late"></i>Late</span><span><i class="lg-latechip"></i>Late, no time</span></p>`;
 }
 
-// The week grid's hours: from the earliest thing in the week to the latest, to the hour.
+// The week grid's hours: from the earliest thing in the week, to the hour, until 21:30.
 function weekSpan(lists) {
   let a = Infinity, b = -Infinity;
   for (const ev of lists) for (const e of ev) { a = Math.min(a, e.a); b = Math.max(b, e.b); }
   if (!Number.isFinite(a)) return [Math.floor(DAY_START / 60) * 60, DAY_END];
-  return [Math.floor(a / 60) * 60, Math.min(1440, Math.ceil(b / 60) * 60)];
+  return [Math.floor(a / 60) * 60, endOf(b)];
 }
 
 // The goal sheet: rename, pick days (more than one splits the goal), a note per day, repeat, delete.

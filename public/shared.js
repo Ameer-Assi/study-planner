@@ -103,10 +103,10 @@ export const DEFAULT_PLAN = {
 };
 
 // ---------- Times ----------
-// Times are minutes from midnight. The timetable shows 8:30 to 20:00, and grows when
+// Times are minutes from midnight. The timetable shows 8:30 to 21:30, and grows when
 // something starts earlier or ends later.
 export const DAY_START = 510;
-export const DAY_END = 1200;
+export const DAY_END = 1290;
 export const toMin = (t) => { const [h, m] = String(t).split(':').map(Number); return h * 60 + m; };
 export const fmtMin = (m) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
 export const fmtSpan = (a, b) => `${fmtMin(a)}–${fmtMin(b)}`;
