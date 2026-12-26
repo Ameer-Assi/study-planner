@@ -8,7 +8,7 @@ import {
   hasOpens, notOpen, opensBy, firstDay, opensLabel, instanceId, nextNames, likelyQuestions, spreadQuestions,
 } from './shared.js';
 
-const VERSION = '3.4.0';
+const VERSION = '3.4.1';
 // Preview mode: runs without a server and keeps everything on this device.
 const DEMO = !!globalThis.PLANNER_DEMO;
 const PRE = DEMO ? 'spd-' : 'sp-';
@@ -1330,18 +1330,19 @@ function viewPlan() {
   if (grid) {
     // The week grid needs the room, so the goals fold into one line until asked for.
     const ordered = [...goals.filter((g) => g.taskId), ...goals.filter((g) => !g.taskId)];
+    const untimed = goals.reduce((n, g) => n + g.parts.filter((p) => !hasTime(p) && !partDone(wt, g, p)).length, 0);
+    const status = loose ? `${loose} without a day` : untimed ? `${untimed} without a time` : 'all have a time';
+    // The same bar opens and hides the goals, and stays in the same place.
+    const bar = (open) => `<button type="button" class="${open ? '' : 'card '}goalsbar" data-act="goals-toggle" aria-expanded="${open}"><span class="gb-t"><b>Goals</b><span class="small ${loose ? 'warn-text' : 'muted'}">${goals.length} this week · ${status}</span></span>${ICON_DOWN}</button>`;
     const tray = `<section class="card tray" data-drop="tray">
-      <div class="card-head"><h2>Goals</h2><span class="small ${loose ? 'warn-text' : 'muted'}">${loose ? `${loose} without a day` : goals.length ? 'all on a day' : ''}</span></div>
+      ${goals.length ? bar(true) : '<div class="card-head"><h2>Goals</h2></div>'}
       ${ordered.length ? `<ul class="goals">${ordered.map((g) => goalHTML(g, w, { drag: true })).join('')}</ul>` : ''}
       ${outLink(outside.length)}
       ${goals.length ? tipHTML(true) : '<p class="small muted">Tap + to add what you want done this week, and pick its days there or drag it to them later.</p>'}
       ${usualBtn}
       ${goals.length ? '<div class="row end"><button type="button" class="btn ghost" data-act="goals-toggle">Hide goals</button></div>' : ''}
     </section>`;
-    const untimed = goals.reduce((n, g) => n + g.parts.filter((p) => !hasTime(p) && !partDone(wt, g, p)).length, 0);
-    const status = !goals.length ? 'none yet' : loose ? `${loose} without a day` : untimed ? `${untimed} without a time` : 'all have a time';
-    h += ui.goalsOpen || !goals.length ? tray
-      : `<button type="button" class="card goalsbar" data-act="goals-toggle" aria-expanded="false"><span class="gb-t"><b>Goals</b><span class="small ${loose ? 'warn-text' : 'muted'}">${goals.length} this week · ${status}</span></span>${ICON_DOWN}</button>`;
+    h += ui.goalsOpen || !goals.length ? tray : bar(false);
     if (ui.planDay != null) {
       const d = ui.planDay;
       h += `<div class="row between"><button type="button" class="btn" data-act="plan-day-back">‹ Week</button>
