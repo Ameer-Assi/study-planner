@@ -228,9 +228,12 @@ body.drag-part .dock-off { display: grid; }
 .chip-s { flex: 1 1 0; min-width: 0; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chip.done .t > span:not(.sw) { color: var(--done); text-decoration: line-through; }
 .tl { display: grid; grid-template-columns: 44px minmax(0, 1fr); }
-.tl-gutter { position: relative; }
-.tl-gutter span { position: absolute; right: 8px; font: 400 11px/14px var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); }
-.tl-col { position: relative; background-image: linear-gradient(var(--hairline) 1px, transparent 1px); background-size: 100% var(--hour); }
+.tl-gutter span { position: absolute; margin-top: 3px; right: 8px; font: 400 11px/14px var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); }
+/* A solid line at each half past, where classes start, and a dotted one on the hour between. */
+.tl-col, .tl-gutter { position: relative; background-image: linear-gradient(var(--line) 1px, transparent 1px); background-size: 100% var(--hour); border-bottom: 1px solid var(--line); box-sizing: content-box; }
+.tl-col::before { content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(var(--line) 1px, transparent 1px) 0 calc(var(--hour) / 2) / 100% var(--hour);
+  -webkit-mask: repeating-linear-gradient(90deg, #000 0 2px, transparent 2px 4px); mask: repeating-linear-gradient(90deg, #000 0 2px, transparent 2px 4px); }
 .ev { position: absolute; margin: 1px; min-height: 0; height: calc(var(--h) - 2px); width: calc(var(--w) - 2px); box-sizing: border-box; border-radius: 10px; overflow: hidden;
   display: flex; align-items: center; gap: 8px; padding: 0 10px; }
 .ev-t { font-size: 14px; font-weight: 500; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
@@ -287,7 +290,7 @@ body.drag-part .dock-off { display: grid; }
 .wk-chip.late::after { content: ""; position: absolute; top: -3px; right: -3px; width: 9px; height: 9px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 0 2px var(--surface); pointer-events: none; }
 .wk-chip small { font-size: 9px; font-weight: 600; opacity: .9; }
 .wk .tl-gutter span { right: 3px; font-size: 10px; line-height: 12px; letter-spacing: -0.04em; }
-.wk-col { border-left: 1px solid var(--hairline); }
+.wk-col { border-left: 1px solid var(--line); }
 .wk-col.today { background-color: var(--bg); }
 .ev.mini { border-radius: 5px; padding: 0; display: block; }
 .ev.cls.mini { padding: 2px 3px; }

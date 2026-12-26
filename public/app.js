@@ -8,7 +8,7 @@ import {
   hasOpens, notOpen, opensBy, firstDay, opensLabel, instanceId, nextNames, likelyQuestions, spreadQuestions,
 } from './shared.js';
 
-const VERSION = '3.4.3';
+const VERSION = '3.5.0';
 // Preview mode: runs without a server and keeps everything on this device.
 const DEMO = !!globalThis.PLANNER_DEMO;
 const PRE = DEMO ? 'spd-' : 'sp-';
@@ -1421,7 +1421,7 @@ const PM_WEEK = 55 / 60;         // and in the week grid: an hour holds the code
 const codeOf = (g) => COURSES[g.course]?.short || g.title.trim().slice(0, 4);
 // Course code on the first line, what the goal is (and its questions) under it.
 // Class kinds are shortened so they fit a phone-width column: "lecture" -> "Lec".
-const CLASS_ABBR = { lecture: 'Lec', lectures: 'Lec', tutorial: 'Tut', tutorials: 'Tut', session: 'Sess', recitation: 'Rec', workshop: 'Wksp', laboratory: 'Lab', lab: 'Lab', seminar: 'Sem', exam: 'Exam', quiz: 'Quiz', homework: 'HW', assignment: 'HW' };
+const CLASS_ABBR = { lecture: 'Lec', lectures: 'Lec', tutorial: 'Tut', tutorials: 'Tut', session: 'Sess', recitation: 'Rec', workshop: 'Wksp', laboratory: 'Lab', lab: 'Lab', seminar: 'Sem', exam: 'Exam', quiz: 'Quiz', homework: 'HW', assignment: 'HW', question: 'Q', questions: 'Qs' };
 const abbr = (t) => t.replace(/[A-Za-z]+/g, (w) => CLASS_ABBR[w.toLowerCase()] || w);
 // `room` is how many lines fit in the box, so a name is never cut through the middle of a line.
 function gridLabel(g, p, room, isClass) {
@@ -1462,20 +1462,19 @@ function dayEvents(week, d) {
   return ev;
 }
 
-// The timetable ends at 21:30, or on the hour after anything that runs later.
-const endOf = (b) => (b <= DAY_END ? DAY_END : Math.min(1440, Math.ceil(b / 60) * 60));
-
-// A day's hours: 8:00 to 21:30, stretched to fit anything outside that.
+// The timetable's hours: 8:30 to 21:30. Classes start at half past, so its rows do too, and
+// it grows by whole rows to fit anything earlier or later.
+const ROW0 = DAY_START % 60;
 function spanOf(lists) {
   let a = DAY_START, b = DAY_END;
   for (const ev of lists) for (const e of ev) { a = Math.min(a, e.a); b = Math.max(b, e.b); }
-  return [Math.floor(a / 60) * 60, endOf(b)];
+  return [Math.max(0, Math.floor((a - ROW0) / 60) * 60 + ROW0), Math.min(1440, Math.ceil((b - ROW0) / 60) * 60 + ROW0)];
 }
 
 const gutterHTML = (t0, t1, pm) => {
   let h = '';
   for (let m = t0; m < t1; m += 60) h += `<span style="top:${((m - t0) * pm).toFixed(1)}px">${fmtMin(m)}</span>`;
-  return `<div class="tl-gutter" style="height:${((t1 - t0) * pm).toFixed(1)}px" aria-hidden="true">${h}</div>`;
+  return `<div class="tl-gutter" style="height:${((t1 - t0) * pm).toFixed(1)}px;--hour:${(60 * pm).toFixed(2)}px" aria-hidden="true">${h}</div>`;
 };
 
 // One day's column. `mini` is the narrow version used in the week grid.
@@ -1565,7 +1564,7 @@ function weekGridHTML(w) {
   const wt = s.ticks[w] || {};
   const { today, week: thisWeek, dow } = clock();
   const lists = s.plan.days.map((_, i) => dayEvents(w, i));
-  const [t0, t1] = weekSpan(lists);
+  const [t0, t1] = spanOf(lists);
   const head = s.plan.days.map((_, i) => {
     const date = addDays(w, i);
     return `<button type="button" class="wk-day${date === today ? ' today' : ''}" data-act="plan-day" data-day="${i}" aria-label="${DAY_NAMES[i]} ${esc(fmtShortDate(date))}${date === today ? ', today' : ''}. Open the day"><span>${two(i)}</span><b>${+date.slice(8)}</b></button>`;
@@ -1588,14 +1587,6 @@ function weekGridHTML(w) {
       <div class="wk-row">${gutterHTML(t0, t1, PM_WEEK)}${lists.map((ev, i) => colHTML(w, i, ev, t0, t1, PM_WEEK, true)).join('')}</div>
     </section>
     <p class="legend" aria-hidden="true"><span><i class="lg-class"></i>Class</span><span><i class="lg-goal"></i>Goal</span><span><i class="lg-done"></i>Done</span><span><i class="lg-late"></i>Late</span><span><i class="lg-latechip"></i>Late, no time</span></p>`;
-}
-
-// The week grid's hours: from the earliest thing in the week, to the hour, until 21:30.
-function weekSpan(lists) {
-  let a = Infinity, b = -Infinity;
-  for (const ev of lists) for (const e of ev) { a = Math.min(a, e.a); b = Math.max(b, e.b); }
-  if (!Number.isFinite(a)) return [Math.floor(DAY_START / 60) * 60, DAY_END];
-  return [Math.floor(a / 60) * 60, endOf(b)];
 }
 
 // The goal sheet: rename, pick days (more than one splits the goal), a note per day, repeat, delete.
