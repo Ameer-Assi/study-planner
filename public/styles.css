@@ -207,6 +207,7 @@ body.dragging .toast { display: none; }
 .dock { display: none; position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; background: var(--surface); border-top: 1px solid var(--line); box-shadow: 0 -8px 24px rgb(0 0 0 / .14);
   padding: 8px max(8px, env(safe-area-inset-right, 0px)) calc(8px + env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px)); }
 body.dragging .dock { display: block; }
+body.drag-class .dock { display: none; }
 .dock-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; max-width: 640px; margin: 0 auto; }
 .dock-day { height: 64px; border: 1.5px dashed var(--muted); border-radius: 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
 .dock-day b { font-size: 13px; font-weight: 600; }
@@ -293,7 +294,13 @@ body.drag-part .dock-off { display: grid; }
 .wk-col { border-left: 1px solid var(--line); }
 .wk-col.today { background-color: var(--bg); }
 .ev.mini { border-radius: 5px; padding: 0; display: block; }
-.ev.cls.mini { padding: 2px 3px; }
+.ev.cls.mini { padding: 0; }
+.ev.cls.mini .ev-body { position: relative; justify-content: flex-start; width: 100%; height: 100%; padding: 2px 3px; color: inherit; font: inherit; overflow: hidden; }
+.ev.cls.mini .ev-body:focus-visible { outline-color: var(--on-c); }
+/* The bottom edge of a class: hold it and drag to change the length. */
+.ev-edge { position: absolute; left: 0; right: 0; bottom: 0; height: min(18px, 40%); cursor: ns-resize; }
+.ev-edge::after { content: ""; position: absolute; left: 50%; bottom: 2px; width: 14px; height: 2px; margin-left: -7px; border-radius: 1px; background: currentColor; opacity: .6; }
+.sh-class { display: flex; flex-direction: column; gap: 12px; }
 .ev-code { display: block; font-size: 11px; font-weight: 600; line-height: 13px; white-space: nowrap; }
 .ev.goal.mini .ev-body { width: 100%; height: 100%; flex-flow: row wrap; align-content: flex-start; align-items: center; justify-content: flex-start; gap: 0 2px; padding: 1px 2px; color: var(--fg); overflow: hidden; }
 .ev.goal.mini.done .ev-body { color: var(--muted); }

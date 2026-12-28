@@ -8,7 +8,7 @@ import {
   hasOpens, notOpen, opensBy, firstDay, opensLabel, instanceId, nextNames, likelyQuestions, spreadQuestions,
 } from './shared.js';
 
-const VERSION = '3.5.0';
+const VERSION = '3.6.0';
 // Preview mode: runs without a server and keeps everything on this device.
 const DEMO = !!globalThis.PLANNER_DEMO;
 const PRE = DEMO ? 'spd-' : 'sp-';
@@ -314,6 +314,30 @@ function placeGoalAt(goalId, d, start) {
   if (there) { setPartTime(there.id, d, start); return; }
   commitPlan((p) => { findGoal(p, goalId).parts.push({ id: uid(), day: d, note: '', at: Date.now(), start }); });
   toast(`${fullTitle(g)}: ${short(d)} ${fmtSpan(start, start + 60)}`);
+}
+
+// Classes are one timetable that every week shares, so a change here shows in every week.
+function findClass(plan, id) {
+  for (let d = 0; d < 7; d++) { const c = plan.days[d].classes.find((x) => x.id === id); if (c) return { c, d }; }
+  return null;
+}
+// Puts a class on day `d` from `start`, for `mins`. The length is always saved with it: a class
+// from the original timetable only knows its length while it's still at its original time.
+function setClass(id, d, start, mins) {
+  const f = findClass(store.state.plan, id);
+  if (!f || (f.d === d && toMin(f.c.time) === start && classMins(f.c) === mins)) return;
+  ui.undoClass = { id, d: f.d, time: f.c.time, mins: classMins(f.c) };
+  putClass(id, d, { time: fmtMin(start), mins });
+  toast(`${f.c.label}: ${short(d)} ${fmtSpan(start, start + mins)}, every week`, { label: 'Undo', act: 'class-undo' });
+}
+function putClass(id, d, data) {
+  commitPlan((p) => {
+    const f = findClass(p, id);
+    if (!f) return;
+    p.days[f.d].classes = p.days[f.d].classes.filter((x) => x.id !== id);
+    p.days[d].classes.push({ ...f.c, ...data });
+    p.days[d].classes.sort((a, b) => toMin(a.time) - toMin(b.time));
+  });
 }
 
 // Homework dropped on a day of the week being planned: it joins that week (if it isn't in it
@@ -679,6 +703,13 @@ function tipHTML(grid) {
   if (LS.get(PRE + 'tip-drag', false)) return '';
   return `<div class="tip" role="note"><p class="small">${grid ? 'Hold a goal and drag it onto an hour in the grid, or onto a day in the strip at the bottom.' : 'Hold a goal or homework and drag it to a day. Drag it again to split it over more days, then tap it to give each day its questions.'}</p>
     <button type="button" class="btn ghost" data-act="tip-hide" aria-label="Got it, hide this tip">Got it</button></div>`;
+}
+
+// The same for classes, under the week grid.
+function classTipHTML() {
+  if (LS.get(PRE + 'tip-class', false)) return '';
+  return `<div class="tip" role="note"><p class="small">Hold a class to move it. Hold the bar at its bottom and drag to change its length. Tap it to edit it.</p>
+    <button type="button" class="btn ghost" data-act="tip-class-hide" aria-label="Got it, hide this tip">Got it</button></div>`;
 }
 
 // Homework with a due date is "handed in"; homework with none is just "finished".
@@ -1415,7 +1446,8 @@ function viewPlan() {
 // ---------- Timetable ----------
 // Classes and the goal parts that have a time, drawn by the hour. One day (Today, or a day
 // opened from the week grid) or the whole week side by side.
-const SNAP = 15;                 // dragging and resizing move in quarter hours
+const SNAP = 15;                 // dragging and resizing goals move in quarter hours
+const SNAP_CLASS = 30;           // and classes in half hours, the boxes of the grid
 const PM_DAY = 56 / 60;          // pixels per minute in a day's timeline
 const PM_WEEK = 55 / 60;         // and in the week grid: an hour holds the code and three lines
 const codeOf = (g) => COURSES[g.course]?.short || g.title.trim().slice(0, 4);
@@ -1488,7 +1520,8 @@ function colHTML(week, d, ev, t0, t1, pm, mini) {
     if (e.kind === 'class') {
       const c = e.c;
       h += mini
-        ? `<div class="ev cls mini${e.of > 1 ? ' narrow' : ''}" style="${pos};--c:${cvar(c.course)}" aria-label="${esc(c.label)}, ${fmtSpan(e.a, e.end)}">${gridLabel({ title: c.label, course: c.course }, null, room, true)}</div>`
+        ? `<div class="ev cls mini${e.of > 1 ? ' narrow' : ''}" data-drag="class" data-id="${esc(c.id)}" style="${pos};--c:${cvar(c.course)}">
+        <button type="button" class="ev-body" data-act="class-open" data-id="${esc(c.id)}" aria-label="${esc(c.label)}, ${DAY_NAMES[d]} ${fmtSpan(e.a, e.end)}. Edit">${gridLabel({ title: c.label, course: c.course }, null, room, true)}<span class="ev-edge" data-edge aria-hidden="true"></span></button></div>`
         : `<div class="ev cls${size}${(e.b - e.a) * pm >= 84 ? ' tall' : ''}" style="${pos};--c:${cvar(c.course)}"><span class="ev-t">${esc(c.label)}</span><span class="ev-h">${fmtSpan(e.a, e.end)}</span></div>`;
       continue;
     }
@@ -1558,7 +1591,7 @@ function dayTimelineHTML(week, d, title) {
     </section>`;
 }
 
-// The whole week side by side. Tap a day to open it; drag a goal to another hour or day.
+// The whole week side by side. Tap a day to open it; drag a goal or a class to another hour or day.
 function weekGridHTML(w) {
   const s = store.state;
   const wt = s.ticks[w] || {};
@@ -1586,13 +1619,15 @@ function weekGridHTML(w) {
       ${count && open ? `<div class="wk-row wk-strip"><span></span>${loose}</div>` : ''}
       <div class="wk-row">${gutterHTML(t0, t1, PM_WEEK)}${lists.map((ev, i) => colHTML(w, i, ev, t0, t1, PM_WEEK, true)).join('')}</div>
     </section>
-    <p class="legend" aria-hidden="true"><span><i class="lg-class"></i>Class</span><span><i class="lg-goal"></i>Goal</span><span><i class="lg-done"></i>Done</span><span><i class="lg-late"></i>Late</span><span><i class="lg-latechip"></i>Late, no time</span></p>`;
+    <p class="legend" aria-hidden="true"><span><i class="lg-class"></i>Class</span><span><i class="lg-goal"></i>Goal</span><span><i class="lg-done"></i>Done</span><span><i class="lg-late"></i>Late</span><span><i class="lg-latechip"></i>Late, no time</span></p>
+    ${lists.some((ev) => ev.some((e) => e.kind === 'class')) ? classTipHTML() : ''}`;
 }
 
 // The goal sheet: rename, pick days (more than one splits the goal), a note per day, repeat, delete.
 function sheetHTML() {
   if (!ui.sheet) return '';
   if (ui.sheet.add) return addSheetHTML();
+  if (ui.sheet.classId) return classSheetHTML();
   const s = store.state;
   if (ui.sheet.taskId) {
     const t = findTask(s.plan, ui.sheet.taskId);
@@ -1652,9 +1687,21 @@ const padTime = (t) => (/^\d{1,2}:\d{2}$/.test(t || '') ? t.padStart(5, '0') : '
 const unpadTime = (t) => String(t || '').replace(/^0(\d:)/, '$1');
 const defaultLabel = (course) => (COURSES[course] ? `${COURSES[course].name} lecture` : 'Class');
 
+// A class opened from the week grid.
+function classSheetHTML() {
+  const f = findClass(store.state.plan, ui.sheet.classId);
+  if (!f || !ui.classForm) { ui.sheet = null; ui.classForm = null; return ''; }
+  return `<div class="scrim" data-act="sheet-close"></div>
+  <section class="sheet sh" role="dialog" aria-modal="true" aria-label="${esc(f.c.label)}">
+    ${sheetTop(f.c, f.c.label, `${DAY_NAMES[f.d]} ${classSpan(f.c)} · every week`)}
+    ${classFormHTML(ui.classForm)}
+  </section>`;
+}
+
 function classFormHTML(f) {
   const isNew = f.id === 'new';
-  return `<div class="editbox" data-form="class">
+  return `<div class="${f.day == null ? 'editbox' : 'sh-class'}" data-form="class">
+    ${f.day == null ? '' : `<label class="field"><span>Day</span><select id="c-day" data-act="cf" data-k="day">${DAY_NAMES.map((n, i) => `<option value="${i}"${i === +f.day ? ' selected' : ''}>${n}</option>`).join('')}</select></label>`}
     <div class="row">
       <label class="field"><span>Starts at</span><input type="time" id="c-time" data-act="cf" data-k="time" value="${esc(padTime(f.time))}"></label>
       <label class="field"><span>Length</span><select id="c-mins" data-act="cf" data-k="mins">${lenOptions(+f.mins || 60, CLASS_LENS)}</select></label>
@@ -1920,19 +1967,35 @@ const HOLD_MS = 280;
 
 function cancelPending() { clearTimeout(drag.timer); drag.pending = null; }
 
+// The label that follows the finger, with the time under the name.
+function makeGhost(course, title) {
+  const ghost = document.createElement('div');
+  ghost.className = 'drag-ghost'; ghost.innerHTML = `<span class="t">${sw(course)}<span>${esc(title)}</span></span><span class="g-time"></span>`;
+  document.body.appendChild(ghost);
+  return ghost;
+}
+function moveGhost(ghost, x, y, touch) {
+  const w = ghost.offsetWidth, h = ghost.offsetHeight;
+  const left = Math.min(Math.max(8, x - w / 2), window.innerWidth - w - 8);
+  const top = Math.max(8, y - h - (touch ? 28 : 14));
+  ghost.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
+}
+
 function startDrag(x, y) {
   const p = drag.pending;
   cancelPending();
   if (!p || !p.src.isConnected || !store.state) return;
   const type = p.src.dataset.drag, item = p.src.dataset.id;
+  if (p.edge) { startEdge(p, item); return; }
+  const cls = type === 'class' ? findClass(store.state.plan, item) : null;
   const part = type === 'part' ? findPart(store.state.plan, item) : null;
-  const g = part ? part.g : type === 'task' ? findTask(store.state.plan, item) : findGoal(store.state.plan, item);
+  const g = cls ? { id: item, title: cls.c.label, course: cls.c.course, parts: [] } : part ? part.g : type === 'task' ? findTask(store.state.plan, item) : findGoal(store.state.plan, item);
   if (!g) return;
-  const ghost = document.createElement('div');
-  ghost.className = 'drag-ghost'; ghost.innerHTML = `<span class="t">${sw(g.course)}<span>${esc(fullTitle(g))}</span></span><span class="g-time"></span>`;
-  document.body.appendChild(ghost);
+  const ghost = makeGhost(g.course, cls ? g.title : fullTitle(g));
   drag.active = { id: p.id, src: p.src, type, item, ghost, touch: p.touch, x0: p.x, y0: p.y, x, y, armed: !p.touch || p.onGrip, target: null,
-    mins: part ? partMins(part.p) : 60, start: null, preview: null };
+    mins: cls ? classMins(cls.c) : part ? partMins(part.p) : 60, start: null, preview: null,
+    // A class keeps its place under the finger, so where it was held is where it stays.
+    snap: cls ? SNAP_CLASS : SNAP, hold: cls ? p.y - p.src.getBoundingClientRect().top : p.touch ? 34 : 10 };
   p.src.classList.add('drag-src');
   document.body.classList.add('dragging', `drag-${drag.active.type}`);
   try { navigator.vibrate?.(8); } catch {}
@@ -1944,6 +2007,8 @@ function dropTargetAt(x, y) {
   const a = drag.active;
   const el = document.elementFromPoint(x, y)?.closest('[data-drop]');
   if (!el || !a.armed) return null;
+  // A class always has a time.
+  if (a.type === 'class' && el.dataset.drop !== 'time') return null;
   // Only something already on a day can be taken off it, or lose its time.
   if ((el.dataset.drop === 'tray' || el.dataset.drop === 'untime') && a.type !== 'part') return null;
   return el;
@@ -1966,10 +2031,7 @@ function moveDrag(x, y) {
   const a = drag.active;
   a.x = x; a.y = y;
   if (!a.armed && Math.hypot(x - a.x0, y - a.y0) > 12) a.armed = true;
-  const w = a.ghost.offsetWidth, h = a.ghost.offsetHeight;
-  const left = Math.min(Math.max(8, x - w / 2), window.innerWidth - w - 8);
-  const top = Math.max(8, y - h - (a.touch ? 28 : 14));
-  a.ghost.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
+  moveGhost(a.ghost, x, y, a.touch);
   const t = dropTargetAt(x, y);
   if (t !== a.target) {
     a.target?.classList.remove('drop-on');
@@ -1981,12 +2043,12 @@ function moveDrag(x, y) {
   clearInsert();
   if (ins?.el) ins.el.classList.add(ins.before ? 'ins-before' : 'ins-end');
   a.before = ins ? ins.before : undefined;
-  // Over a timetable column, an outline shows the quarter hour it would start at.
+  // Over a timetable column, an outline shows where it would start.
   if (t?.dataset.drop === 'time') {
     const r = t.getBoundingClientRect();
     const pm = +t.dataset.pm, t0 = +t.dataset.t0, t1 = +t.dataset.t1;
     const len = Math.min(a.mins, t1 - t0);
-    const start = Math.max(t0, Math.min(t1 - len, t0 + Math.round((y - r.top - (a.touch ? 34 : 10)) / pm / SNAP) * SNAP));
+    const start = Math.max(t0, Math.min(t1 - len, t0 + Math.round((y - r.top - a.hold) / pm / a.snap) * a.snap));
     if (!a.preview || a.preview.parentNode !== t) {
       a.preview?.remove();
       a.preview = document.createElement('div'); a.preview.className = 'tl-preview';
@@ -2007,7 +2069,7 @@ function autoScroll() {
   const a = drag.active;
   if (!a) return;
   const dock = document.querySelector('.dock');
-  const bottom = dock ? dock.getBoundingClientRect().top : window.innerHeight;
+  const bottom = dock?.offsetHeight ? dock.getBoundingClientRect().top : window.innerHeight;
   let dy = 0;
   if (a.armed && a.y < 90) dy = -Math.ceil((90 - a.y) / 6);
   else if (a.armed && a.y < bottom && a.y > bottom - 70) dy = Math.ceil((a.y - (bottom - 70)) / 6);
@@ -2025,12 +2087,13 @@ function endDrag(apply) {
   a.src.classList.remove('drag-src');
   a.target?.classList.remove('drop-on');
   clearInsert();
-  document.body.classList.remove('dragging', 'drag-goal', 'drag-part', 'drag-task');
+  document.body.classList.remove('dragging', 'drag-goal', 'drag-part', 'drag-task', 'drag-class');
   if (a.armed) drag.clickBlock = Date.now();
   const t = apply ? a.target : null;
   if (t) {
     const kind = t.dataset.drop, d = +t.dataset.day;
-    if (kind === 'time') { if (a.start != null) { if (a.type === 'task') placeTask(a.item, d, undefined, a.start); else if (a.type === 'goal') placeGoalAt(a.item, d, a.start); else setPartTime(a.item, d, a.start); } }
+    if (a.type === 'class') { if (a.start != null) setClass(a.item, d, a.start, a.mins); }
+    else if (kind === 'time') { if (a.start != null) { if (a.type === 'task') placeTask(a.item, d, undefined, a.start); else if (a.type === 'goal') placeGoalAt(a.item, d, a.start); else setPartTime(a.item, d, a.start); } }
     else if (kind === 'day' && a.type === 'task') placeTask(a.item, d, a.before);
     else if (kind === 'untime') setPartTime(a.item, d, null);
     else if (kind === 'day' && a.type === 'goal') placeGoal(a.item, d, false, a.before);
@@ -2046,7 +2109,7 @@ document.addEventListener('pointerdown', (e) => {
   if (!src || e.target.closest('input, select, textarea, [data-resize]')) return;
   const touch = e.pointerType !== 'mouse';
   const onGrip = !!e.target.closest('.grip');
-  drag.pending = { src, id: e.pointerId, x: e.clientX, y: e.clientY, touch, onGrip };
+  drag.pending = { src, id: e.pointerId, x: e.clientX, y: e.clientY, touch, onGrip, edge: !!e.target.closest('[data-edge]') };
   if (touch && !onGrip) drag.timer = setTimeout(() => { if (drag.pending) startDrag(drag.pending.x, drag.pending.y); }, HOLD_MS);
 });
 document.addEventListener('pointermove', (e) => {
@@ -2070,13 +2133,26 @@ document.addEventListener('pointercancel', (e) => {
 window.addEventListener('blur', () => { cancelPending(); endDrag(false); });
 // While a drag is on, the page must not scroll under the finger.
 document.addEventListener('touchmove', (e) => { if ((drag.active || resize.active || drag.pending?.onGrip) && e.cancelable) e.preventDefault(); }, { passive: false });
-document.addEventListener('contextmenu', (e) => { if (e.target.closest?.('[data-drag]') && (drag.active || drag.pending)) e.preventDefault(); });
+document.addEventListener('contextmenu', (e) => { if (e.target.closest?.('[data-drag]') && (drag.active || drag.pending || resize.active)) e.preventDefault(); });
 // The tap that ends a drag isn't a click on whatever was under it.
 document.addEventListener('click', (e) => { if (Date.now() - drag.clickBlock < 350) { e.stopPropagation(); e.preventDefault(); } }, true);
 
 // ---------- Resizing ----------
 // The bar at the bottom of a goal in the timeline: drag it to make the goal longer or shorter.
+// A class in the week grid has one too, but there it's held first, like a move, so that
+// scrolling past a small box never changes it.
 const resize = { active: null };
+function startEdge(p, id) {
+  const f = findClass(store.state.plan, id), col = p.src.closest('.tl-col');
+  if (!f || !col) return;
+  const start = toMin(f.c.time), mins = classMins(f.c);
+  const ghost = makeGhost(f.c.course, f.c.label);
+  ghost.querySelector('.g-time').textContent = `${short(f.d)} ${fmtSpan(start, start + mins)}`;
+  moveGhost(ghost, p.x, p.y, p.touch);
+  resize.active = { id: p.id, cls: id, d: f.d, ghost, touch: p.touch, el: p.src, y0: p.y + scrollY, mins0: mins, mins, start, pm: +col.dataset.pm, max: Math.max(+col.dataset.t1, start + mins) };
+  p.src.classList.add('resizing');
+  try { navigator.vibrate?.(8); } catch {}
+}
 document.addEventListener('pointerdown', (e) => {
   const handle = e.target.closest?.('[data-resize]');
   if (!handle || resize.active || drag.active || e.button > 0 || !e.isPrimary || !store.state) return;
@@ -2091,6 +2167,18 @@ document.addEventListener('pointerdown', (e) => {
 document.addEventListener('pointermove', (e) => {
   const r = resize.active;
   if (!r || e.pointerId !== r.id) return;
+  if (r.cls) {
+    // The end lands on the grid's half hours. Not moving it a full step leaves it alone.
+    const moved = (e.clientY + scrollY - r.y0) / r.pm;
+    const end = Math.round((r.start + r.mins0 + moved) / SNAP_CLASS) * SNAP_CLASS;
+    const len = Math.abs(moved) < SNAP_CLASS / 2 ? r.mins0 : Math.max(SNAP_CLASS, Math.min(r.max, end) - r.start);
+    moveGhost(r.ghost, e.clientX, e.clientY, r.touch);
+    if (len === r.mins) return;
+    r.mins = len;
+    r.el.style.setProperty('--h', `${len * r.pm}px`);
+    r.ghost.querySelector('.g-time').textContent = `${short(r.d)} ${fmtSpan(r.start, r.start + len)}`;
+    return;
+  }
   const mins = Math.max(SNAP, Math.min(1440 - r.start, r.mins0 + Math.round((e.clientY - r.y0) / r.pm / SNAP) * SNAP));
   if (mins === r.mins) return;
   r.mins = mins;
@@ -2103,8 +2191,10 @@ function endResize(e, apply) {
   if (!r || (e && e.pointerId !== r.id)) return;
   resize.active = null;
   r.el.classList.remove('resizing');
+  r.ghost?.remove();
   drag.clickBlock = Date.now();
-  if (apply && r.mins !== r.mins0) commitPlan((p) => { const x = findPart(p, r.part); if (x) x.p.mins = r.mins; });
+  if (apply && r.cls && r.mins !== r.mins0) setClass(r.cls, r.d, r.start, r.mins);
+  else if (apply && r.mins !== r.mins0) commitPlan((p) => { const x = findPart(p, r.part); if (x) x.p.mins = r.mins; });
   else { ui.pendingRender = true; }
   setTimeout(() => { if (ui.pendingRender) render(); }, 0);
 }
@@ -2275,7 +2365,7 @@ document.addEventListener('click', async (e) => {
       toast('Homework deleted');
       break;
     }
-    case 'sheet-close': ui.sheet = null; ui.confirm = null; ui.add = null; render(); break;
+    case 'sheet-close': if (ui.sheet?.classId) ui.classForm = null; ui.sheet = null; ui.confirm = null; ui.add = null; render(); break;
 
     case 'edit-classes': ui.schedDay = el.dataset.day != null ? +el.dataset.day : dow; ui.classForm = null; ui.scrollTarget = 'sched'; location.hash = '#options'; break;
     case 'sched-day': ui.schedDay = +el.dataset.day; ui.classForm = null; ui.confirm = null; render(); break;
@@ -2285,27 +2375,36 @@ document.addEventListener('click', async (e) => {
       ui.classForm = { id: c.id, time: c.time, mins: classMins(c), course: c.course, label: c.label, err: null }; ui.confirm = null; render();
       break;
     }
-    case 'class-cancel': ui.classForm = null; ui.confirm = null; render(); break;
+    case 'class-open': {
+      const f = findClass(s.plan, el.dataset.id); if (!f) break;
+      ui.classForm = { id: f.c.id, day: f.d, time: f.c.time, mins: classMins(f.c), course: f.c.course, label: f.c.label, err: null };
+      ui.confirm = null; ui.sheet = { classId: f.c.id }; render();
+      break;
+    }
+    case 'class-undo': {
+      const u = ui.undoClass; ui.undoClass = null; document.querySelector('.toast')?.remove();
+      if (u) putClass(u.id, u.d, { time: u.time, mins: u.mins });
+      break;
+    }
+    case 'class-cancel': if (ui.sheet?.classId) ui.sheet = null; ui.classForm = null; ui.confirm = null; render(); break;
     case 'class-save': {
       const f = ui.classForm; if (!f) break;
       const d = ui.schedDay ?? dow;
       if (!/^\d{1,2}:\d{2}$/.test(f.time)) { f.err = 'Pick a time.'; render(); break; }
       const data = { time: f.time, mins: Math.min(720, Math.max(15, +f.mins || 60)), course: f.course, label: f.label.trim().slice(0, 80) || defaultLabel(f.course) };
       ui.classForm = null; ui.confirm = null;
-      commitPlan((p) => {
-        const list = p.days[d].classes;
-        if (f.id === 'new') list.push({ id: uid(), ...data });
-        else Object.assign(list.find((x) => x.id === f.id) || {}, data);
-        list.sort((a, b) => toMin(a.time) - toMin(b.time));
-      });
+      if (ui.sheet?.classId) ui.sheet = null;
+      if (f.id === 'new') commitPlan((p) => { p.days[d].classes.push({ id: uid(), ...data }); p.days[d].classes.sort((a, b) => toMin(a.time) - toMin(b.time)); });
+      else putClass(f.id, f.day == null ? d : +f.day, data);
+      render();
       toast(f.id === 'new' ? `Added to ${DAY_NAMES[d]}` : 'Class saved');
       break;
     }
     case 'class-delete': {
       const f = ui.classForm; if (!f) break;
-      const d = ui.schedDay ?? dow;
       ui.classForm = null; ui.confirm = null;
-      commitPlan((p) => { p.days[d].classes = p.days[d].classes.filter((x) => x.id !== f.id); });
+      if (ui.sheet?.classId) ui.sheet = null;
+      commitPlan((p) => { for (const x of p.days) x.classes = x.classes.filter((c) => c.id !== f.id); });
       toast('Class deleted');
       break;
     }
@@ -2350,6 +2449,7 @@ document.addEventListener('click', async (e) => {
       break;
     }
     case 'tip-hide': LS.set(PRE + 'tip-drag', true); render(); break;
+    case 'tip-class-hide': LS.set(PRE + 'tip-class', true); render(); break;
     case 'earlier-toggle': ui.earlierOpen = !ui.earlierOpen; render(); break;
     case 'copy-week-go': {
       const to = planWeek(), from = addDays(to, -7);
@@ -2606,14 +2706,14 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.matches?.('.sheet input[type=text]')) e.target.blur();
-  else if (e.key === 'Escape' && ui.sheet) { document.activeElement?.blur(); ui.sheet = null; ui.confirm = null; ui.add = null; render(); }
+  else if (e.key === 'Escape' && ui.sheet) { document.activeElement?.blur(); if (ui.sheet.classId) ui.classForm = null; ui.sheet = null; ui.confirm = null; ui.add = null; render(); }
 });
 
 function route() {
   const v = location.hash.replace('#', '').replace('options', 'settings');
   ui.view = ['today', 'plan', 'homework', 'settings', 'setup'].includes(v) ? v : 'today';
   ui.confirm = null; ui.sheet = null; ui.planDay = null; ui.goalsOpen = false; ui.add = null;
-  if (ui.view !== 'settings') ui.classForm = null;
+  if (ui.view !== 'settings' || ui.classForm?.day != null) ui.classForm = null;
   if (ui.view === 'settings' && !DEMO) refreshPushState().then(render);
   render();
   scrollTo(0, 0);
