@@ -242,7 +242,7 @@ async function addGoal(ctx, { title, course = '', date, note }) {
 }
 
 // New homework, waiting in Homework until it's put on days. One with the same name and course
-// that's still open is left as it is, so calling this again can't add it twice.
+// that's still open isn't added twice: only its number of questions changes, when one is given.
 async function addHomework(ctx, { title, course, due, questions = 0 }) {
   const name = title.trim();
   if (!name || name.length > 120) throw new ToolError('"title" must have 1 to 120 characters.');
@@ -262,10 +262,27 @@ async function addHomework(ctx, { title, course, due, questions = 0 }) {
     (plan.tasks ||= []).push(task);
     await send(ctx, [{ type: 'plan-patch', patch: diffPlan(s.plan, plan) }]);
   }
+  const changed = !added && questions > 0 && questions !== (task.questions || 0);
+  if (changed) task = await setQuestions(ctx, s, task, questions);
+  const dueKept = !added && (none ? '' : due) !== (task.due || '') ? ' Its due date stayed as it was: use set_due_date to change it.' : '';
   return {
     homework: task.id, title: fullTitle(task), added, due: task.due || 'none', dueText: dueLabel(task.due, s.now.date), questions: task.questions || 0,
-    ...(added ? {} : { warning: 'It was in the planner already, so nothing was changed.' }),
+    ...(added ? {} : { warning: `It was in the planner already, so ${changed ? 'only its number of questions was changed' : 'nothing was changed'}.${dueKept}` }),
   };
+}
+
+// A new number of questions, as in the app: with fewer, the ones gone come off their days.
+// Questions already ticked are never dropped from here.
+async function setQuestions(ctx, s, task, n) {
+  const tt = s.ticks[TASKS];
+  const lost = Array.from({ length: MAX_QUESTIONS }, (_, i) => i + 1).filter((q) => q > n && q <= (task.questions || 0) && tt[qKey(task, q)]?.done);
+  if (lost.length) throw new ToolError(`${fullTitle(task)} has question ${lost[lost.length - 1]} ticked already, so it can’t have only ${n}. Untick it first, or change the number in the app.`);
+  const plan = structuredClone(s.plan);
+  const t = findTask(plan, task.id);
+  t.questions = n;
+  for (const g of plan.goals) if (g.taskId === t.id) for (const x of g.parts) if (x.qs) { x.qs = x.qs.filter((q) => q <= n); if (!x.qs.length) delete x.qs; }
+  await send(ctx, [{ type: 'plan-patch', patch: diffPlan(s.plan, plan) }]);
+  return t;
 }
 
 // Homework on a date, as when it's dropped on a day in the app: it joins that week if it isn't in
@@ -394,12 +411,12 @@ const TOOLS = [
   },
   {
     name: 'add_homework', title: 'Add homework', annotations: WRITE, run: addHomework,
-    description: 'Adds new homework to the Homework list, with its due date and number of questions. It isn’t on any day yet: use put_homework for that. Homework with the same title and course that’s still open isn’t added again or changed.',
+    description: 'Adds new homework to the Homework list, with its due date and number of questions. It isn’t on any day yet: use put_homework for that. Homework with the same title and course that’s still open isn’t added again: only its number of questions is changed, when one is given, so call this again once you know the number.',
     inputSchema: object({
       title: { type: 'string', description: 'Without the course, like "HW 9".' },
       course: { type: 'string', enum: Object.values(COURSES).map((c) => c.name) },
       due: { type: 'string', description: 'YYYY-MM-DD, today or later, or "none" for no due date.' },
-      questions: { type: 'integer', minimum: 0, maximum: MAX_QUESTIONS, description: 'How many questions it has, for its checklist. Leave out for no checklist.' },
+      questions: { type: 'integer', minimum: 0, maximum: MAX_QUESTIONS, description: 'How many questions it has, for its checklist. Leave out if it isn’t known: it then has no checklist.' },
     }, ['title', 'course', 'due']),
   },
   {
@@ -448,7 +465,7 @@ async function call(ctx, method, params) {
     return {
       protocolVersion: VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : VERSIONS[0],
       capabilities: { tools: {} },
-      serverInfo: { name: 'study-planner', title: 'Study planner', version: '1.4.0' },
+      serverInfo: { name: 'study-planner', title: 'Study planner', version: '1.4.1' },
       instructions: 'The person’s own study planner. Weeks start on Sunday, times are Israel time. Read with get_today or get_week before changing anything, and use the ids they give.',
     };
   }
