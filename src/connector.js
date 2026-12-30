@@ -1,10 +1,10 @@
 // The Claude connector: an MCP server (Streamable HTTP, plain JSON replies, no sessions) with a
-// few tools to read the plan, tick things, add, move and remove goals, add homework and put it
-// on days, and change due dates. Changes go through the same path as the app's own (`applyOps` in worker.js),
+// few tools to read the plan, tick things, add, edit, move and remove goals, and add, edit, hand
+// in, delete and place homework. Changes go through the same path as the app's own (`applyOps` in worker.js),
 // and follow the same rules as its buttons.
 import {
   COURSES, DAY_NAMES, TASKS, MAX_QUESTIONS, nowLocal, addDays, weekOf, ensureWeek, weekGoals, dayParts, lateParts,
-  unplacedGoals, goalDone, partDone, partNote, fullTitle, bareTitle, qKey, findTask, taskGoals, taskProgress, taskDone, openTasks,
+  unplacedGoals, goalDone, partDone, partNote, fullTitle, bareTitle, qKey, findTask, taskGoals, taskProgress, taskDone, openTasks, allTasks, repeatOf,
   hasDue, dueBy, dueLabel, notOpen, taskGoalId, hasOpens, opensLabel, hasTime, partMins, fmtMin, fmtSpan, toMin, classMins, firstDay, diffPlan, dowOf,
 } from '../public/shared.js';
 
@@ -41,18 +41,25 @@ const partOut = (s, week, { goal, part, n, of }) => ({
 const goalOut = (g) => ({ id: g.id, ...titles(g) });
 const classesOut = (s, d) => [...(s.plan.days[d]?.classes || [])].sort((a, b) => toMin(a.time) - toMin(b.time))
   .map((c) => ({ title: c.label, start: fmtMin(toMin(c.time)), end: fmtMin(toMin(c.time) + classMins(c)) }));
-function homeworkOut(s) {
-  const tt = s.ticks[TASKS]; const today = s.now.date;
-  return openTasks(s.plan, tt).map((t) => {
-    const pr = taskProgress(tt, t);
-    return {
-      id: t.id, ...titles(t),
-      ...(hasDue(t) ? { due: t.due } : {}), dueText: dueLabel(t.due, today),
-      ...(notOpen(t, today) ? { opens: t.opens, opensText: opensLabel(t, today) } : {}),
-      questions: pr.of, questionsDone: pr.done,
-      questionsLeft: Array.from({ length: pr.of }, (_, i) => i + 1).filter((q) => !tt[qKey(t, q)]?.done),
-    };
-  });
+function taskOut(s, t) {
+  const tt = s.ticks[TASKS]; const today = s.now.date; const pr = taskProgress(tt, t);
+  return {
+    id: t.id, ...titles(t),
+    ...(hasDue(t) ? { due: t.due } : {}), dueText: dueLabel(t.due, today),
+    ...(notOpen(t, today) ? { opens: t.opens, opensText: opensLabel(t, today) } : {}),
+    questions: pr.of, questionsDone: pr.done,
+    questionsLeft: Array.from({ length: pr.of }, (_, i) => i + 1).filter((q) => !tt[qKey(t, q)]?.done),
+  };
+}
+const homeworkOut = (s) => openTasks(s.plan, s.ticks[TASKS]).map((t) => taskOut(s, t));
+// All homework, handed in too, so it's clear what was in the planner before.
+function homeworkList(s) {
+  const tt = s.ticks[TASKS];
+  const handedIn = allTasks(s.plan).filter((t) => taskDone(tt, t)).sort((a, b) => ((b.due || b.created || '') < (a.due || a.created || '') ? -1 : 1));
+  return {
+    today: s.now.date, open: homeworkOut(s),
+    handedIn: handedIn.map((t) => ({ id: t.id, ...titles(t), ...(hasDue(t) ? { due: t.due } : {}), questions: t.questions || 0 })),
+  };
 }
 
 function today(s) {
@@ -107,21 +114,53 @@ const send = async (ctx, ops) => {
   if (ops.length && !(await ctx.applyOps(ctx.env.DB, ops.map((op) => ({ ...op, updated })))).saved) throw new ToolError('The planner was busy saving another change. Try again.');
 };
 
-// Homework with no due date is finished once its last question is done, as in the app.
-// Later weeks' days are hidden, so "open again" in the app can bring them back.
-async function finishIfDone(ctx, taskId) {
-  const s = await load(ctx.env, ctx.loadCore);
-  const t = findTask(s.plan, taskId); const tt = s.ticks[TASKS];
-  if (!t || hasDue(t) || taskDone(tt, t)) return;
-  const pr = taskProgress(tt, t);
-  if (!pr.of || pr.left) return;
+function homeworkById(s, id) {
+  const t = findTask(s.plan, id);
+  if (!t) throw new ToolError('No homework with that id. Read the plan again.');
+  return t;
+}
+
+// Handed in (or finished): every question is done, this week's session counts as done, and later
+// weeks' days are hidden, so "open again" can bring them back.
+async function handIn(ctx, s, t) {
+  const tt = s.ticks[TASKS];
   const ops = [tick(TASKS, t.id, true)];
+  for (let q = 1; q <= (t.questions || 0); q++) if (!tt[qKey(t, q)]?.done) ops.push(tick(TASKS, qKey(t, q), true));
   for (const g of taskGoals(s.plan, t)) if (g.week === s.week && !goalDone(s.ticks[s.week], g)) ops.push(tick(g.week, g.id, true));
   const plan = structuredClone(s.plan);
   for (const g of plan.goals) if (g.taskId === t.id && g.week > s.week && !g.deleted) { g.deleted = true; g.byHandIn = true; }
   const patch = diffPlan(s.plan, plan);
   if (patch) ops.push({ type: 'plan-patch', patch });
   await send(ctx, ops);
+}
+
+// Homework with no due date is finished once its last question is done, as in the app.
+async function finishIfDone(ctx, taskId) {
+  const s = await load(ctx.env, ctx.loadCore);
+  const t = findTask(s.plan, taskId); const tt = s.ticks[TASKS];
+  if (!t || hasDue(t) || taskDone(tt, t)) return;
+  const pr = taskProgress(tt, t);
+  if (!pr.of || pr.left) return;
+  await handIn(ctx, s, t);
+}
+
+async function setHomeworkDone(ctx, { homework, done }) {
+  const s = await load(ctx.env, ctx.loadCore);
+  const t = homeworkById(s, homework);
+  if (taskDone(s.ticks[TASKS], t) !== done) {
+    if (done) await handIn(ctx, s, t);
+    else {
+      // Its questions stay ticked, as in the app.
+      const ops = [tick(TASKS, t.id, false)];
+      for (const g of taskGoals(s.plan, t)) if (g.week >= s.week && s.ticks[g.week]?.[g.id]?.done) ops.push(tick(g.week, g.id, false));
+      const plan = structuredClone(s.plan);
+      for (const g of plan.goals) if (g.taskId === t.id && g.byHandIn) { delete g.deleted; delete g.byHandIn; }
+      const patch = diffPlan(s.plan, plan);
+      if (patch) ops.push({ type: 'plan-patch', patch });
+      await send(ctx, ops);
+    }
+  }
+  return { homework: t.id, title: fullTitle(t), done };
 }
 
 async function setGoalDone(ctx, { id, done }) {
@@ -156,8 +195,7 @@ async function setGoalDone(ctx, { id, done }) {
 
 async function setQuestionDone(ctx, { homework, question, done }) {
   const s = await load(ctx.env, ctx.loadCore);
-  const t = findTask(s.plan, homework);
-  if (!t) throw new ToolError('No homework with that id. Read the plan again.');
+  const t = homeworkById(s, homework);
   const { of } = taskProgress(s.ticks[TASKS], t);
   if (question < 1 || question > of) throw new ToolError(of ? `${fullTitle(t)} has questions 1 to ${of}.` : `${fullTitle(t)} has no question checklist.`);
   if (!!s.ticks[TASKS][qKey(t, question)]?.done !== done) {
@@ -263,7 +301,12 @@ async function addHomework(ctx, { title, course, due, questions = 0 }) {
     await send(ctx, [{ type: 'plan-patch', patch: diffPlan(s.plan, plan) }]);
   }
   const changed = !added && questions > 0 && questions !== (task.questions || 0);
-  if (changed) task = await setQuestions(ctx, s, task, questions);
+  if (changed) {
+    const plan = structuredClone(s.plan);
+    setQuestions(s, plan, task, questions);
+    await send(ctx, [{ type: 'plan-patch', patch: diffPlan(s.plan, plan) }]);
+    task = findTask(plan, task.id);
+  }
   const dueKept = !added && (none ? '' : due) !== (task.due || '') ? ' Its due date stayed as it was: use set_due_date to change it.' : '';
   return {
     homework: task.id, title: fullTitle(task), added, due: task.due || 'none', dueText: dueLabel(task.due, s.now.date), questions: task.questions || 0,
@@ -271,18 +314,101 @@ async function addHomework(ctx, { title, course, due, questions = 0 }) {
   };
 }
 
-// A new number of questions, as in the app: with fewer, the ones gone come off their days.
+// A new number of questions in `plan`, as in the app: with fewer, the ones gone come off their days.
 // Questions already ticked are never dropped from here.
-async function setQuestions(ctx, s, task, n) {
+function setQuestions(s, plan, task, n) {
   const tt = s.ticks[TASKS];
   const lost = Array.from({ length: MAX_QUESTIONS }, (_, i) => i + 1).filter((q) => q > n && q <= (task.questions || 0) && tt[qKey(task, q)]?.done);
   if (lost.length) throw new ToolError(`${fullTitle(task)} has question ${lost[lost.length - 1]} ticked already, so it can’t have only ${n}. Untick it first, or change the number in the app.`);
+  findTask(plan, task.id).questions = n;
+  for (const g of plan.goals) if (g.taskId === task.id) for (const x of g.parts) if (x.qs) { x.qs = x.qs.filter((q) => q <= n); if (!x.qs.length) delete x.qs; }
+}
+
+// A new due date in `plan`. The app offers the old date again when "No due date" is turned back off.
+function setDue(plan, id, due) {
+  const x = findTask(plan, id);
+  if (due === (x.due || '')) return;
+  if (due) { x.due = due; delete x.dueWas; } else { x.dueWas = x.due; x.due = ''; }
+}
+
+// Everything about homework but its days and ticks. All or nothing: one bad value changes nothing.
+async function editHomework(ctx, { homework, title, course, due, opens, questions }) {
+  const s = await load(ctx.env, ctx.loadCore);
+  const t = homeworkById(s, homework);
   const plan = structuredClone(s.plan);
-  const t = findTask(plan, task.id);
-  t.questions = n;
-  for (const g of plan.goals) if (g.taskId === t.id) for (const x of g.parts) if (x.qs) { x.qs = x.qs.filter((q) => q <= n); if (!x.qs.length) delete x.qs; }
+  const x = findTask(plan, t.id);
+  if (title !== undefined) {
+    x.title = title.trim();
+    if (!x.title || x.title.length > 120) throw new ToolError('"title" must have 1 to 120 characters.');
+  }
+  if (course !== undefined) x.course = courseKey(course);
+  if (openTasks(plan, s.ticks[TASKS]).some((y) => y.id !== t.id && y.course === x.course && fullTitle(y).toLowerCase() === fullTitle(x).toLowerCase())) throw new ToolError(`${fullTitle(x)} is in the planner already.`);
+  // Its goal in every week has the same name and course.
+  for (const g of plan.goals) if (g.taskId === t.id) { g.title = x.title; g.course = x.course; }
+  if (due !== undefined) {
+    if (due !== 'none') {
+      checkDate('due', due);
+      if (due < s.now.date && due !== t.due) throw new ToolError(`"due" can’t be before today, ${s.now.date}.`);
+    }
+    setDue(plan, t.id, due === 'none' ? '' : due);
+  }
+  if (opens !== undefined) {
+    if (opens !== 'none') checkDate('opens', opens);
+    const later = opens !== 'none' && opens > s.now.date;
+    if (later) x.opens = opens; else delete x.opens;
+    // It no longer joins the week it used to open in: an empty entry there goes.
+    plan.goals = plan.goals.filter((g) => !(g.taskId === t.id && !g.parts.length && g.week >= s.week && !(later && g.week === weekOf(opens))));
+  }
+  if (hasOpens(x) && hasDue(x) && x.due < x.opens) throw new ToolError(`${fullTitle(x)} can’t be due ${x.due}, before it opens on ${x.opens}.`);
+  if (questions !== undefined && questions !== (t.questions || 0)) {
+    if (questions < 0 || questions > MAX_QUESTIONS) throw new ToolError(`"questions" must be from 0 to ${MAX_QUESTIONS}.`);
+    setQuestions(s, plan, t, questions);
+  }
+  const patch = diffPlan(s.plan, plan);
+  if (patch) await send(ctx, [{ type: 'plan-patch', patch }]);
+  return { changed: !!patch, homework: taskOut({ ...s, plan }, x) };
+}
+
+// As in the app: past weeks keep what was done, this week and later lose its days.
+async function deleteHomework(ctx, { homework }) {
+  const s = await load(ctx.env, ctx.loadCore);
+  const t = homeworkById(s, homework);
+  const plan = structuredClone(s.plan);
+  plan.tasks = plan.tasks.filter((x) => x.id !== t.id);
+  const gone = taskGoals(s.plan, t).filter((g) => g.week >= s.week).flatMap((g) => g.parts.map((x) => addDays(g.week, x.day))).sort();
+  plan.goals = plan.goals.filter((g) => !(g.taskId === t.id && g.week >= s.week));
   await send(ctx, [{ type: 'plan-patch', patch: diffPlan(s.plan, plan) }]);
-  return t;
+  return { deleted: taskOut(s, t), ...(gone.length ? { offDays: gone } : {}) };
+}
+
+// A goal's name or course, or one day's note. An "Every week" goal changes from its week on, as in the app.
+async function editGoal(ctx, { id, title, course, note }) {
+  const s = await load(ctx.env, ctx.loadCore);
+  const { g, p } = find(s, id, ADD_AHEAD / 7);
+  const plan = structuredClone(s.plan);
+  const goal = plan.goals.find((x) => x.id === g.id);
+  const set = {};
+  if (title !== undefined) {
+    set.title = title.trim();
+    if (!set.title || set.title.length > 120) throw new ToolError('"title" must have 1 to 120 characters.');
+  }
+  if (course !== undefined) set.course = courseKey(course);
+  if (Object.keys(set).length) {
+    if (g.taskId) throw new ToolError(`${fullTitle(g)} is homework: change its name or course with edit_homework.`);
+    Object.assign(goal, set);
+    const r = repeatOf(plan, goal);
+    if (r) { Object.assign(r, set); for (const y of plan.goals) if (y.repeatId === r.id && y.week > goal.week) Object.assign(y, set); }
+  }
+  if (note !== undefined) {
+    if (note.trim().length > 120) throw new ToolError('"note" can have up to 120 characters.');
+    const part = p || (g.parts.length === 1 ? g.parts[0] : null);
+    if (!part) throw new ToolError('A note belongs to one day: give the id of that day’s goal.');
+    goal.parts.find((x) => x.id === part.id).note = note.trim();
+  }
+  const patch = diffPlan(s.plan, plan);
+  if (patch) await send(ctx, [{ type: 'plan-patch', patch }]);
+  const part = p && goal.parts.find((x) => x.id === p.id);
+  return { id, title: fullTitle(goal), changed: !!patch, ...(part && partNote(part) ? { note: partNote(part) } : {}) };
 }
 
 // Homework on a date, as when it's dropped on a day in the app: it joins that week if it isn't in
@@ -290,8 +416,7 @@ async function setQuestions(ctx, s, task, n) {
 async function putHomework(ctx, { homework, date, questions }) {
   checkDate('date', date);
   const s = await load(ctx.env, ctx.loadCore);
-  const t = findTask(s.plan, homework);
-  if (!t) throw new ToolError('No homework with that id. Read the plan again.');
+  const t = homeworkById(s, homework);
   const last = addDays(s.now.date, ADD_AHEAD);
   if (date < s.now.date || date > last) throw new ToolError(`"date" must be from ${s.now.date} to ${last}.`);
   if (taskDone(s.ticks[TASKS], t)) throw new ToolError(`${fullTitle(t)} is already handed in.`);
@@ -348,8 +473,7 @@ async function removeGoal(ctx, { id }) {
 
 async function setDueDate(ctx, { homework, due }) {
   const s = await load(ctx.env, ctx.loadCore);
-  const t = findTask(s.plan, homework);
-  if (!t) throw new ToolError('No homework with that id. Read the plan again.');
+  const t = homeworkById(s, homework);
   const none = due === 'none';
   if (!none) {
     checkDate('due', due);
@@ -359,9 +483,7 @@ async function setDueDate(ctx, { homework, due }) {
   const before = t.due || '';
   if (before !== (none ? '' : due)) {
     const plan = structuredClone(s.plan);
-    const x = findTask(plan, t.id);
-    // The app offers the old date again when "No due date" is turned back off.
-    if (none) { x.dueWas = x.due; x.due = ''; } else { x.due = due; delete x.dueWas; }
+    setDue(plan, t.id, none ? '' : due);
     await send(ctx, [{ type: 'plan-patch', patch: diffPlan(s.plan, plan) }]);
   }
   return { homework: t.id, title: fullTitle(t), was: before || 'none', due, dueText: dueLabel(none ? '' : due, s.now.date) };
@@ -370,6 +492,7 @@ async function setDueDate(ctx, { homework, due }) {
 // ---------- Tools ----------
 const READ = { readOnlyHint: true, openWorldHint: false };
 const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+const DELETE = { ...WRITE, destructiveHint: true, idempotentHint: false };
 const object = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required, additionalProperties: false });
 
 const TOOLS = [
@@ -383,6 +506,11 @@ const TOOLS = [
     description: 'A whole week in the study planner, Sunday to Saturday: each day’s goals (with ids) and classes, goals with no day yet, and open homework.',
     inputSchema: object({ week: { type: 'string', enum: ['this', 'next'], description: 'Which week. Default: this.' } }, []),
     run: async (ctx, a) => weekView(await load(ctx.env, ctx.loadCore), a.week),
+  },
+  {
+    name: 'list_homework', title: 'All homework', annotations: READ, inputSchema: object({}),
+    description: 'All homework in the study planner: what’s open, with ids, due dates and questions left, and what’s been handed in, newest first.',
+    run: async (ctx) => homeworkList(await load(ctx.env, ctx.loadCore)),
   },
   {
     name: 'set_goal_done', title: 'Tick a goal', annotations: WRITE, run: setGoalDone,
@@ -429,7 +557,7 @@ const TOOLS = [
     }, ['homework', 'date']),
   },
   {
-    name: 'remove_goal', title: 'Remove a goal', annotations: { ...WRITE, destructiveHint: true, idempotentHint: false }, run: removeGoal,
+    name: 'remove_goal', title: 'Remove a goal', annotations: DELETE, run: removeGoal,
     description: 'Takes a goal off a day. If that’s its only day, or the id is from withoutADay, the goal leaves its week. Homework stays in Homework, with its questions, and an "Every week" goal comes back the week after.',
     inputSchema: object({ id: { type: 'string', description: 'The goal’s id, from get_today, get_week, add_goal or put_homework.' } }),
   },
@@ -440,6 +568,38 @@ const TOOLS = [
       homework: { type: 'string', description: 'The homework’s id, from its list in get_today or get_week, or from add_homework.' },
       due: { type: 'string', description: 'YYYY-MM-DD, today or later, or "none" for no due date.' },
     }),
+  },
+  {
+    name: 'edit_homework', title: 'Edit homework', annotations: WRITE, run: editHomework,
+    description: 'Changes homework: its name, course, due date, opening date or number of questions. Only what’s given changes. Its days and ticked questions stay.',
+    inputSchema: object({
+      homework: { type: 'string', description: 'The homework’s id, from its list in list_homework, get_today or get_week, or from add_homework.' },
+      title: { type: 'string', description: 'Without the course, like "HW 9".' },
+      course: { type: 'string', enum: Object.values(COURSES).map((c) => c.name) },
+      due: { type: 'string', description: 'YYYY-MM-DD, today or later, or "none" for no due date.' },
+      opens: { type: 'string', description: 'The date it opens, YYYY-MM-DD, or "none" if it’s open already.' },
+      questions: { type: 'integer', minimum: 0, maximum: MAX_QUESTIONS, description: 'How many questions it has. 0 for no checklist.' },
+    }, ['homework']),
+  },
+  {
+    name: 'set_homework_done', title: 'Hand in homework', annotations: WRITE, run: setHomeworkDone,
+    description: 'Marks homework as handed in (or finished, with no due date), which ticks all its questions and hides its days in later weeks, or opens it again.',
+    inputSchema: object({ homework: { type: 'string', description: 'The homework’s id, from list_homework, get_today or get_week.' }, done: { type: 'boolean' } }),
+  },
+  {
+    name: 'delete_homework', title: 'Delete homework', annotations: DELETE, run: deleteHomework,
+    description: 'Deletes homework for good, with its days in this week and later. Only when the person asked for that: for homework that’s done, use set_homework_done, and to take it off one day, remove_goal. Gives back what was deleted.',
+    inputSchema: object({ homework: { type: 'string', description: 'The homework’s id, from list_homework, get_today or get_week.' } }),
+  },
+  {
+    name: 'edit_goal', title: 'Edit a goal', annotations: WRITE, run: editGoal,
+    description: 'Changes a goal’s name or course, or the note on one of its days. Only what’s given changes. An "Every week" goal gets the new name in later weeks too. For homework only the note: its name and course change with edit_homework.',
+    inputSchema: object({
+      id: { type: 'string', description: 'The goal’s id, from get_today, get_week or add_goal.' },
+      title: { type: 'string', description: 'Without the course, like "Tutorial 9".' },
+      course: { type: 'string', enum: Object.values(COURSES).map((c) => c.name) },
+      note: { type: 'string', description: 'A short note, like "5 questions". Empty for none.' },
+    }, ['id']),
   },
 ];
 
@@ -465,7 +625,7 @@ async function call(ctx, method, params) {
     return {
       protocolVersion: VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : VERSIONS[0],
       capabilities: { tools: {} },
-      serverInfo: { name: 'study-planner', title: 'Study planner', version: '1.4.1' },
+      serverInfo: { name: 'study-planner', title: 'Study planner', version: '1.5.0' },
       instructions: 'The person’s own study planner. Weeks start on Sunday, times are Israel time. Read with get_today or get_week before changing anything, and use the ids they give.',
     };
   }

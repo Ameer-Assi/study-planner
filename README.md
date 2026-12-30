@@ -29,7 +29,7 @@ The database tables are created automatically on the first request.
 
 ## Claude connector (optional)
 
-Lets Claude, and Home Screen widgets made with Claude, read the plan, tick goals and homework questions, add goals and homework, put them on days, remove goals, and change due dates and a homework's number of questions. In Claude, add a custom connector with the address `https://<your worker>.workers.dev/api/mcp`, then type your `APP_KEY` on the page that opens (Settings → Copy app key, on a device that's already connected). Claude gets its own tokens and never sees the key. To disconnect it, remove the connector in Claude; changing `APP_KEY` also signs it out.
+Lets Claude, and Home Screen widgets made with Claude, read the plan, tick goals and homework questions, add, edit and remove goals and homework, put them on days, and hand homework in. In Claude, add a custom connector with the address `https://<your worker>.workers.dev/api/mcp`, then type your `APP_KEY` on the page that opens (Settings → Copy app key, on a device that's already connected). Claude gets its own tokens and never sees the key. To disconnect it, remove the connector in Claude; changing `APP_KEY` also signs it out.
 
 ## Files
 
