@@ -1,6 +1,6 @@
 // The Claude connector: an MCP server (Streamable HTTP, plain JSON replies, no sessions) with a
-// few tools to read the plan, tick things, add, move and remove goals, put homework on days, and
-// change due dates. Changes go through the same path as the app's own (`applyOps` in worker.js),
+// few tools to read the plan, tick things, add, move and remove goals, add homework and put it
+// on days, and change due dates. Changes go through the same path as the app's own (`applyOps` in worker.js),
 // and follow the same rules as its buttons.
 import {
   COURSES, DAY_NAMES, TASKS, MAX_QUESTIONS, nowLocal, addDays, weekOf, ensureWeek, weekGoals, dayParts, lateParts,
@@ -241,6 +241,33 @@ async function addGoal(ctx, { title, course = '', date, note }) {
   };
 }
 
+// New homework, waiting in Homework until it's put on days. One with the same name and course
+// that's still open is left as it is, so calling this again can't add it twice.
+async function addHomework(ctx, { title, course, due, questions = 0 }) {
+  const name = title.trim();
+  if (!name || name.length > 120) throw new ToolError('"title" must have 1 to 120 characters.');
+  if (questions < 0 || questions > MAX_QUESTIONS) throw new ToolError(`"questions" must be from 0 to ${MAX_QUESTIONS}.`);
+  const s = await load(ctx.env, ctx.loadCore);
+  const none = due === 'none';
+  if (!none) {
+    checkDate('due', due);
+    if (due < s.now.date) throw new ToolError(`"due" can’t be before today, ${s.now.date}.`);
+  }
+  const made = { title: name, course: courseKey(course) };
+  let task = openTasks(s.plan, s.ticks[TASKS]).find((t) => t.course === made.course && fullTitle(t).toLowerCase() === fullTitle(made).toLowerCase());
+  const added = !task;
+  if (added) {
+    task = { id: uid(), ...made, due: none ? '' : due, questions, created: s.now.date };
+    const plan = structuredClone(s.plan);
+    (plan.tasks ||= []).push(task);
+    await send(ctx, [{ type: 'plan-patch', patch: diffPlan(s.plan, plan) }]);
+  }
+  return {
+    homework: task.id, title: fullTitle(task), added, due: task.due || 'none', dueText: dueLabel(task.due, s.now.date), questions: task.questions || 0,
+    ...(added ? {} : { warning: 'It was in the planner already, so nothing was changed.' }),
+  };
+}
+
 // Homework on a date, as when it's dropped on a day in the app: it joins that week if it isn't in
 // it yet. Its questions go to that day only, so other days from today on that aren't ticked lose them.
 async function putHomework(ctx, { homework, date, questions }) {
@@ -366,10 +393,20 @@ const TOOLS = [
     }, ['title', 'date']),
   },
   {
+    name: 'add_homework', title: 'Add homework', annotations: WRITE, run: addHomework,
+    description: 'Adds new homework to the Homework list, with its due date and number of questions. It isn’t on any day yet: use put_homework for that. Homework with the same title and course that’s still open isn’t added again or changed.',
+    inputSchema: object({
+      title: { type: 'string', description: 'Without the course, like "HW 9".' },
+      course: { type: 'string', enum: Object.values(COURSES).map((c) => c.name) },
+      due: { type: 'string', description: 'YYYY-MM-DD, today or later, or "none" for no due date.' },
+      questions: { type: 'integer', minimum: 0, maximum: MAX_QUESTIONS, description: 'How many questions it has, for its checklist. Leave out for no checklist.' },
+    }, ['title', 'course', 'due']),
+  },
+  {
     name: 'put_homework', title: 'Put homework on a day', annotations: WRITE, run: putHomework,
     description: 'Puts homework on a date, with no time, up to 8 weeks ahead, with the questions to do that day. Call it once for each day to split homework over several days. Those questions leave the homework’s other days that aren’t ticked yet. To take it off a day, use remove_goal with the id this returns.',
     inputSchema: object({
-      homework: { type: 'string', description: 'The homework’s id, from its list in get_today or get_week.' },
+      homework: { type: 'string', description: 'The homework’s id, from its list in get_today or get_week, or from add_homework.' },
       date: { type: 'string', description: 'YYYY-MM-DD, today or later.' },
       questions: { type: 'array', items: { type: 'integer', minimum: 1 }, description: 'The questions for that day, like [2, 3]. Leave out to keep the day’s questions as they are.' },
     }, ['homework', 'date']),
@@ -383,7 +420,7 @@ const TOOLS = [
     name: 'set_due_date', title: 'Change a due date', annotations: WRITE, run: setDueDate,
     description: 'Changes when homework is due, or sets no due date.',
     inputSchema: object({
-      homework: { type: 'string', description: 'The homework’s id, from its list in get_today or get_week.' },
+      homework: { type: 'string', description: 'The homework’s id, from its list in get_today or get_week, or from add_homework.' },
       due: { type: 'string', description: 'YYYY-MM-DD, today or later, or "none" for no due date.' },
     }),
   },
@@ -411,7 +448,7 @@ async function call(ctx, method, params) {
     return {
       protocolVersion: VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : VERSIONS[0],
       capabilities: { tools: {} },
-      serverInfo: { name: 'study-planner', title: 'Study planner', version: '1.3.0' },
+      serverInfo: { name: 'study-planner', title: 'Study planner', version: '1.4.0' },
       instructions: 'The person’s own study planner. Weeks start on Sunday, times are Israel time. Read with get_today or get_week before changing anything, and use the ids they give.',
     };
   }
